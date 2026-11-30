@@ -6,6 +6,8 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+## [0.3.29] - 2026-11-30
+
 ### Fixed
 
 - **Medium: enroll tokens minted with a stolen device token outlived the

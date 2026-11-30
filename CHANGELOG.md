@@ -6,6 +6,17 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+## [0.3.28] - 2026-11-30
+
+### Fixed
+
+- `frp-jump-client enroll` run as root on a fresh device, with neither
+  `--user` nor `--system-user`, crashed with `TypeError: chown() got an
+  unexpected keyword argument 'follow_symlinks'` before redeeming the token:
+  the `.deb` bundles Python 3.12, and `shutil.chown` only takes that keyword
+  from 3.13. The dedicated account's state directory is now chowned with
+  `os.chown`, still without following symlinks (#3, fixes #2).
+
 ## [0.3.27] - 2026-11-30
 
 ### Changed

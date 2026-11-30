@@ -6,6 +6,8 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+## [0.3.30] - 2026-12-01
+
 ### Security
 
 - **High: a server you enrolled with by key could enroll a device into your

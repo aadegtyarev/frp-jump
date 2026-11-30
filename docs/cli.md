@@ -164,7 +164,9 @@ enroll line as a QR code in the terminal, for the Android app to scan.
 
 `disable` is reversible and takes effect on the target's next poll: its tunnels
 go away, and its token stops working for anything that changes state. `delete`
-is permanent, and frees the name for reuse.
+is permanent, and frees the name for reuse. Both also revoke the unredeemed
+tokens that device minted with `add-token`, and re-enabling the device does not
+bring them back: mint a new one.
 
 `list` shows each device's name, device label, icon, status, whether it is
 online, and when it was last seen. The Device label column shows `-` when no

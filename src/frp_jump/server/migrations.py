@@ -52,8 +52,16 @@ def _migration_1(conn: sqlite3.Connection) -> None:
     _add_missing_columns(conn, "devices", ["label", "icon", "kind"])
 
 
+def _migration_2(conn: sqlite3.Connection) -> None:
+    """The device that minted an enroll token. Tokens issued before this
+    stay None, the same as an admin's, and keep working until they
+    expire."""
+    _add_missing_columns(conn, "enroll_tokens", ["created_by_device_id"])
+
+
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migration_1),
+    (2, _migration_2),
 ]
 CURRENT_VERSION = MIGRATIONS[-1][0]
 

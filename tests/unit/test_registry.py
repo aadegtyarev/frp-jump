@@ -663,6 +663,93 @@ def test_delete_device_frees_the_name_for_a_new_enrollment(db_session) -> None:
     assert reissued.device.id != enrolled.device.id
 
 
+def _mint_from(db_session, device: registry.Device, name: str | None = None) -> str:
+    """What `client devices add-token` does: a token minted with a device's
+    own bearer token."""
+    return registry.create_enroll_token(
+        db_session,
+        created_by=device.owner_user_id,
+        ttl=_TTL,
+        device_name_hint=name,
+        created_by_device_id=device.id,
+    ).token
+
+
+@pytest.mark.parametrize("revoke", [registry.disable_device, registry.delete_device])
+def test_revoking_a_device_kills_the_enroll_tokens_it_minted(db_session, revoke) -> None:
+    admin = _make_user(db_session)
+    stolen = _enroll(db_session, admin, "laptop").device
+    stashed = [_mint_from(db_session, stolen) for _ in range(3)]
+    stashed.append(_mint_from(db_session, stolen, name="wb09"))
+
+    revoke(db_session, stolen.id)
+
+    for token in stashed:
+        with pytest.raises(registry.NotFoundError, match="revoked"):
+            registry.redeem_enroll_token(
+                db_session, token, cert_serial="9", requested_name="laptop2"
+            )
+    # the name the revoked token held is free again
+    assert _enroll(db_session, admin, "wb09").device.name == "wb09"
+
+
+@pytest.mark.parametrize("revoke", [registry.disable_device, registry.delete_device])
+def test_revoking_a_device_leaves_other_enroll_tokens_alone(db_session, revoke) -> None:
+    admin = _make_user(db_session)
+    stolen = _enroll(db_session, admin, "laptop").device
+    other = _enroll(db_session, admin, "desktop").device
+    from_admin = registry.create_enroll_token(db_session, created_by=admin.id, ttl=_TTL).token
+    from_other = _mint_from(db_session, other)
+    already_used = _mint_from(db_session, stolen)
+    child = registry.redeem_enroll_token(
+        db_session, already_used, cert_serial="5", requested_name="phone"
+    ).device
+
+    revoke(db_session, stolen.id)
+
+    for token, name in ((from_admin, "a"), (from_other, "b")):
+        enrolled = registry.redeem_enroll_token(
+            db_session, token, cert_serial="6", requested_name=name
+        )
+        assert enrolled.device.name == name
+    # what the stolen device already enrolled stays; the owner sees it in
+    # their device list and removes it on its own
+    assert registry.get_device(db_session, child.id) is not None
+
+
+def test_re_enabling_a_device_does_not_revive_its_revoked_tokens(db_session) -> None:
+    admin = _make_user(db_session)
+    device = _enroll(db_session, admin, "laptop").device
+    token = _mint_from(db_session, device)
+
+    registry.disable_device(db_session, device.id)
+    registry.enable_device(db_session, device.id)
+
+    with pytest.raises(registry.NotFoundError, match="revoked"):
+        registry.redeem_enroll_token(db_session, token, cert_serial="9", requested_name="x")
+    fresh = _mint_from(db_session, device)
+    assert (
+        registry.redeem_enroll_token(
+            db_session, fresh, cert_serial="9", requested_name="x"
+        ).device.name
+        == "x"
+    )
+
+
+def test_token_of_a_disabled_minter_is_refused_even_if_not_swept(db_session) -> None:
+    """A mint racing the disable can commit after the sweep; the redeem
+    side checks the minter itself."""
+    admin = _make_user(db_session)
+    device = _enroll(db_session, admin, "laptop").device
+    token = _mint_from(db_session, device)
+    device.enabled = False
+    db_session.add(device)
+    db_session.commit()
+
+    with pytest.raises(registry.NotFoundError, match="the device that issued it"):
+        registry.peek_enroll_token(db_session, token)
+
+
 def test_delete_device_cascades_to_its_own_services_and_grants(db_session) -> None:
     admin = _make_user(db_session)
     exposer = _enroll(db_session, admin, "wb01")

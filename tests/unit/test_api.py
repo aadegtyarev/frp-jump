@@ -311,6 +311,33 @@ def test_add_device_mints_a_token_owned_by_the_same_user(client, app_ctx) -> Non
     assert laptop["device_name"] == "laptop"
 
 
+@pytest.mark.parametrize("action", ["disable", "delete"])
+def test_tokens_stashed_with_a_stolen_device_token_die_with_the_device(
+    client, app_ctx, action
+) -> None:
+    _app, engine, _ca = app_ctx
+    owner = client.post("/api/agent/enroll", json={"token": _make_admin_and_token(engine)}).json()
+    stolen = client.post(
+        "/api/agent/enroll", json={"token": _make_admin_and_token(engine, "laptop")}
+    ).json()
+    stashed = [
+        client.post(
+            "/api/agent/devices/enroll-tokens",
+            json={"device_name_hint": None},
+            headers=_auth(stolen["api_token"]),
+        ).json()["token"]
+        for _ in range(2)
+    ]
+
+    resp = client.post(f"/api/agent/devices/laptop/{action}", headers=_auth(owner["api_token"]))
+    assert resp.status_code == 204
+
+    for token in stashed:
+        resp = client.post("/api/agent/enroll", json={"token": token, "requested_name": "laptop2"})
+        assert resp.status_code == 400
+        assert "revoked" in resp.json()["detail"]
+
+
 def test_list_devices_only_shows_the_same_owners_devices(client, app_ctx) -> None:
     _app, engine, _ca = app_ctx
 

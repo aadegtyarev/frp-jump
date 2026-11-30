@@ -179,6 +179,15 @@ frp-jump-server devices disable wb01 --user me   # anyone's
   agent tears down every tunnel.
 - Every *mutating* API route starts rejecting its token. It cannot re-enable
   itself, rotate the owner's key, delete another device, or open a connection.
+- Every enroll token it minted with `devices add-token` that nobody has
+  redeemed yet is revoked, and stays revoked if the device is enabled again.
+  Whoever stole the device's token cannot keep a stash of tokens to enroll a
+  fresh device after you turn the stolen one off. `delete` does the same.
+  Devices already enrolled with such a token are ordinary devices of yours: they
+  show in `devices list`, and you disable or delete them on their own. Tokens
+  issued before 0.3.29 were not tied to the device that minted them; they
+  expire within 24 hours, and an admin can revoke them with `enroll-tokens
+  revoke`.
 
 **Relay enforcement:** with `relay_require_device_auth = true` (the default),
 frps also authenticates each login using the device token over mTLS. Disabled

@@ -178,7 +178,9 @@ directory, which admin commands have by running as the service account.
 ### Accepted, not enforced
 
 Nothing rate-limits how many enroll tokens a device mints, or how many services
-and grants it creates, or how often it changes a device label or icon. The
+and grants it creates, or how often it changes a device label or icon. A token
+records the device that minted it (`created_by_device_id`, schema migration 2),
+so disabling or deleting that device revokes what it minted but nobody redeemed. The
 threat model is an already-authenticated device spending rows in its own
 owner's database on your own server. A limit here would
 only inconvenience an already-trusted party being unusually hostile.

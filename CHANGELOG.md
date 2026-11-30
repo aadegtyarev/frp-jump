@@ -6,6 +6,20 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+### Security
+
+- **High: a server you enrolled with by key could enroll a device into your
+  account on another server** (security scan F1, F2). Key-based `enroll` signed
+  the server's bare nonce, with nothing naming the server, so a hostile server,
+  or one behind a look-alike link, could pass your client another server's
+  nonce and redeem your signature there. The client now signs the host it
+  dialled next to the nonce, in the `frp-jump-enroll-v2` namespace, and sends
+  that host; the server refuses any host that is not its `public_base_url` host
+  or `relay_public_addr`, and any signature made the old way. Enrolling by key
+  needs both sides on this version: an old client is told to upgrade, and a new
+  client refuses a server without the `enroll-v2` feature. Token enrollment and
+  enrolled devices are unaffected.
+
 ### Changed
 
 - **`./frp-jump.toml` in the current directory is no longer read** (security

@@ -65,17 +65,28 @@ sequenceDiagram
     participant D as device
     participant S as server
 
+    D->>S: GET /api/agent/version
+    S-->>D: features include enroll-v2
     D->>S: POST /api/agent/enroll/challenge { public_key }
     S-->>D: a random nonce
-    Note over D: ssh-keygen -Y sign<br/>private key never moves
-    D->>S: POST /api/agent/enroll/by-key { challenge_id, signature, name }
-    Note over S: ssh-keygen -Y verify<br/>against the stored public key
+    Note over D: ssh-keygen -Y sign over<br/>"server <host dialled>" + nonce<br/>private key never moves
+    D->>S: POST /api/agent/enroll/by-key { challenge_id, signature, name, server_name }
+    Note over S: server_name is one of mine?<br/>ssh-keygen -Y verify<br/>against the stored public key
     S-->>D: certificate + CA cert + bearer token + relay address
 ```
 
-The signature is namespaced (`-n frp-jump-enroll`), so it can never be replayed
-as, say, a signature on a git commit. Verification shells out to real OpenSSH —
-no library reimplements this.
+The client signs a message it builds itself: the host name it dialled and the
+server's nonce, namespaced `frp-jump-enroll-v2`. A server you enroll with can
+pass another server's nonce on to you, but the signature you give back names
+the server you dialled, so the other server refuses it. The server accepts the
+host names of its `public_base_url` and `relay_public_addr`. The namespace also
+means the signature can never be replayed as, say, a signature on a git commit.
+Verification shells out to real OpenSSH — no library reimplements this.
+
+Before 0.3.30 the client signed the bare nonce, and any server could relay that.
+A server on 0.3.30 or newer refuses such a signature and tells the client to
+upgrade, and a new client refuses to enroll by key with a server that does not
+advertise `enroll-v2`. Enrolling with a one-time token works across versions.
 
 The challenge endpoint always returns a nonce, whether or not it recognises the
 fingerprint. An unknown key fails at the next step, exactly like a bad

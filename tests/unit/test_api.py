@@ -724,7 +724,10 @@ def test_enroll_challenge_then_by_key_creates_a_device(client, app_ctx) -> None:
 
         import base64
 
-        signature = ssh_signing.sign(key_path, base64.b64decode(challenge["challenge"]))
+        message = ssh_signing.enroll_message(
+            "relay.example.com", base64.b64decode(challenge["challenge"])
+        )
+        signature = ssh_signing.sign(key_path, message, namespace=ssh_signing.ENROLL_NAMESPACE)
         signature_b64 = base64.b64encode(signature).decode("ascii")
 
     resp = client.post(
@@ -733,6 +736,7 @@ def test_enroll_challenge_then_by_key_creates_a_device(client, app_ctx) -> None:
             "challenge_id": challenge["challenge_id"],
             "signature": signature_b64,
             "requested_name": "alices-laptop",
+            "server_name": "relay.example.com",
         },
     )
     assert resp.status_code == 200
@@ -1190,3 +1194,90 @@ def test_heartbeat_stores_a_known_kind_and_ignores_an_unknown_one(client, app_ct
 
     devices = client.get("/api/agent/devices", headers=headers).json()
     assert next(d for d in devices if d["name"] == "wb01")["kind"] == "wirenboard"
+
+
+# --- key enroll bound to the server (enroll-v2) ----------------------------
+
+
+def test_version_advertises_enroll_v2(client) -> None:
+    assert "enroll-v2" in client.get("/api/agent/version").json()["features"]
+
+
+def _key_enroll_attempt(client, engine, tmp_path: Path, *, signed_for: str | None):
+    """A registered key signs one of this server's challenges the way a
+    client that dialled ``signed_for`` would (None: the old bare nonce)."""
+    import base64
+
+    from frp_jump.common import ssh_signing
+
+    key_path, public_key = _generate_keypair(tmp_path)
+    with make_session(engine) as db:
+        registry.create_user(db, public_key=public_key, label="victim")
+    challenge = client.post("/api/agent/enroll/challenge", json={"public_key": public_key}).json()
+    nonce = base64.b64decode(challenge["challenge"])
+    if signed_for is None:
+        signature = ssh_signing.sign(key_path, nonce)
+    else:
+        signature = ssh_signing.sign(
+            key_path,
+            ssh_signing.enroll_message(signed_for, nonce),
+            namespace=ssh_signing.ENROLL_NAMESPACE,
+        )
+    return challenge["challenge_id"], base64.b64encode(signature).decode("ascii")
+
+
+def test_key_enroll_relayed_from_another_server_is_refused(client, app_ctx, tmp_path) -> None:
+    _app, engine, _ca = app_ctx
+    challenge_id, signature = _key_enroll_attempt(
+        client, engine, tmp_path, signed_for="evil.example"
+    )
+
+    def attempt(server_name: str):
+        return client.post(
+            "/api/agent/enroll/by-key",
+            json={
+                "challenge_id": challenge_id,
+                "signature": signature,
+                "requested_name": "evil",
+                "server_name": server_name,
+            },
+        )
+
+    honest = attempt("evil.example")
+    assert honest.status_code == 400
+    assert "this server is relay.example.com, but the client signed for evil.example" in (
+        honest.json()["detail"]
+    )
+    lying = attempt("relay.example.com")
+    assert lying.status_code == 400
+    assert lying.json()["detail"] == "signature verification failed"
+
+
+def test_key_enroll_from_an_old_client_is_refused_with_the_reason(
+    client, app_ctx, tmp_path
+) -> None:
+    _app, engine, _ca = app_ctx
+    challenge_id, signature = _key_enroll_attempt(client, engine, tmp_path, signed_for=None)
+    resp = client.post(
+        "/api/agent/enroll/by-key",
+        json={"challenge_id": challenge_id, "signature": signature, "requested_name": "wb01"},
+    )
+    assert resp.status_code == 400
+    assert "too old to enroll by key" in resp.json()["detail"]
+
+
+def test_own_server_names_take_the_public_url_and_the_relay_address(tmp_path) -> None:
+    from frp_jump.server.api import own_server_names
+
+    settings = Settings(
+        data_dir=tmp_path,
+        relay_public_addr="Relay.Example.com.",
+        public_base_url="https://API.example.com:8443/",
+    )
+    assert own_server_names(settings) == ["api.example.com", "relay.example.com"]
+    same = Settings(
+        data_dir=tmp_path,
+        relay_public_addr="way.example.com",
+        public_base_url="https://way.example.com",
+    )
+    assert own_server_names(same) == ["way.example.com"]

@@ -14,6 +14,7 @@ import datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -23,6 +24,7 @@ from frp_jump.common import ssh_signing
 from frp_jump.common.api import PROTOCOL_VERSION
 from frp_jump.common.device_display import FEATURE_DEVICE_DISPLAY
 from frp_jump.common.models import Device
+from frp_jump.common.settings import Settings
 from frp_jump.driver.base import ServiceProtocol
 from frp_jump.server import registry
 
@@ -38,7 +40,11 @@ except PackageNotFoundError:
 #: detect support only through this list; an old server sends no
 #: ``features`` key, which clients read as an empty list. It gates UI and
 #: commands, it is not a security boundary.
-FEATURES = [FEATURE_DEVICE_DISPLAY, ssh_signing.FEATURE_SET_KEY_V2]
+FEATURES = [
+    FEATURE_DEVICE_DISPLAY,
+    ssh_signing.FEATURE_SET_KEY_V2,
+    ssh_signing.FEATURE_ENROLL_V2,
+]
 
 
 class VersionResponse(BaseModel):
@@ -214,12 +220,46 @@ def enroll_challenge(
 
 class EnrollByKeyRequest(BaseModel):
     challenge_id: str
-    # base64, over the challenge bytes, namespace ssh_signing.NAMESPACE --
-    # unauthenticated route, capped for the same reason as
-    # EnrollChallengeRequest.public_key above.
+    # base64, over ssh_signing.enroll_message(server_name, challenge),
+    # namespace ssh_signing.ENROLL_NAMESPACE -- unauthenticated route,
+    # capped for the same reason as EnrollChallengeRequest.public_key above.
     signature: str = Field(max_length=8192)
     agent_version: str | None = None
     requested_name: str
+    # The host the client dialled, as it put it in the signed message.
+    # Missing from a client older than enroll-v2, which is then refused.
+    server_name: str | None = Field(default=None, max_length=253)
+
+
+def own_server_names(settings: Settings) -> list[str]:
+    """The host names a key-enroll signature may name: this server's
+    ``public_base_url`` host and ``relay_public_addr``. A client that
+    reaches the API under any other name has to be enrolled with a token,
+    or the name set as ``public_base_url``."""
+    names: list[str] = []
+    candidates = [settings.relay_public_addr]
+    if settings.public_base_url:
+        candidates.insert(0, urlsplit(settings.public_base_url).hostname)
+    for candidate in candidates:
+        if candidate:
+            name = ssh_signing.canonical_host(candidate)
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def _checked_server_name(settings: Settings, server_name: str | None) -> str | None:
+    if server_name is None:
+        return None
+    name = ssh_signing.canonical_host(server_name)
+    own = own_server_names(settings)
+    if name not in own:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"this server is {own[0] if own else 'unnamed'}, but the client signed for "
+            f"{name}; enroll with https://{own[0] if own else '<server>'} or with a token",
+        )
+    return name
 
 
 @router.post("/enroll/by-key", response_model=EnrollResponse)
@@ -230,9 +270,12 @@ def enroll_by_key(
     whichever user registered the matching key."""
     settings = request.app.state.settings
     ca = request.app.state.ca
+    server_name = _checked_server_name(settings, body.server_name)
 
     try:
-        registry.peek_enroll_challenge(db, body.challenge_id, body.signature)
+        registry.peek_enroll_challenge(
+            db, body.challenge_id, body.signature, server_name=server_name
+        )
     except (registry.NotFoundError, registry.ValidationError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     # Same ordering rationale as /enroll: validate the name *before* the CA
@@ -248,6 +291,7 @@ def enroll_by_key(
             db,
             body.challenge_id,
             body.signature,
+            server_name=server_name,
             cert_serial=str(leaf.serial_number),
             agent_version=body.agent_version,
             requested_name=body.requested_name,

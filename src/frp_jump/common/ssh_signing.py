@@ -40,6 +40,56 @@ CLIENT_TOO_OLD_FOR_SET_KEY = (
 )
 
 
+#: Namespace for key-based enroll signatures over ``enroll_message``. The
+#: old scheme signed the server's bare nonce in ``NAMESPACE``, which any
+#: server could pass on to another one; nothing is accepted there any more.
+ENROLL_NAMESPACE = "frp-jump-enroll-v2"
+
+#: The ``GET /version`` feature flag for enroll signatures over
+#: ``enroll_message``. A new client refuses to enroll by key without it:
+#: a server lacking it would accept, from some other server, the bare
+#: nonce signature that this client will not produce.
+FEATURE_ENROLL_V2 = "enroll-v2"
+
+#: What a new server answers a key enroll signed the old way.
+CLIENT_TOO_OLD_FOR_KEY_ENROLL = (
+    "this frp-jump-client is too old to enroll by key on this server; "
+    "upgrade it to 0.3.30 or newer, or enroll with a token"
+)
+
+#: What a new client says when the server lacks ``FEATURE_ENROLL_V2``.
+SERVER_TOO_OLD_FOR_KEY_ENROLL = (
+    "this server is too old to enroll by key from this client; upgrade frp-jump "
+    "on the server to 0.3.30 or newer, or enroll with a token (`frp-jump-client "
+    "devices add-token` on one of your devices, or `frp-jump-server enroll-tokens "
+    "create` on the server)"
+)
+
+
+def canonical_host(host: str) -> str:
+    """One spelling per host name, for comparing what a client dialled
+    with what a server calls itself: lowercase, no trailing dot, no IPv6
+    brackets, IDNA-encoded."""
+    host = host.strip().strip("[]").rstrip(".").lower()
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
+
+
+def enroll_message(server_host: str, challenge: bytes) -> bytes:
+    """The exact bytes a key signs, under ``ENROLL_NAMESPACE``, to enroll a
+    device. The client builds it from the host name it dialled itself, so
+    a signature made while enrolling with one server names that server:
+    another server that receives it relayed finds its own name missing and
+    refuses it. ``server_host`` must already be ``canonical_host``."""
+    return (
+        "frp-jump enroll v2\n"
+        f"server {server_host}\n"
+        f"challenge {base64.b64encode(challenge).decode('ascii')}\n"
+    ).encode()
+
+
 def set_key_message(challenge: bytes, new_key_fingerprint: str) -> bytes:
     """The exact bytes both keys sign, under ``SET_KEY_NAMESPACE``, for
     `client set-key`. The client builds this itself instead of signing

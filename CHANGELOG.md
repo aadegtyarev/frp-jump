@@ -217,7 +217,7 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 ### Added
 
 - **Device labels and icons.** Each device can carry a free-text label such as
-  «Щиток, гараж», up to 64 characters, shown next to its name, and an icon from
+  "Garage panel", up to 64 characters, shown next to its name, and an icon from
   a built-in set. Both are stored on the server, so every device of the owner
   sees the same values. `frp-jump-client devices label NAME TEXT` sets a label,
   `devices label NAME --clear` removes it, `devices icon NAME ICON` overrides

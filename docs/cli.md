@@ -201,8 +201,8 @@ the `list` format. Labels and icons are stored on the server, so all your
 devices see the same values.
 
 ```sh
-frp-jump-client devices label wb01 "Щиток, гараж"
-frp-jump-client devices label wb01 -- "-48 V, щит"
+frp-jump-client devices label wb01 "Garage panel"
+frp-jump-client devices label wb01 -- "-48 V, rack"
 frp-jump-client devices icon wb01 router
 frp-jump-client devices icon wb01 auto
 ```

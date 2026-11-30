@@ -16,10 +16,14 @@ The TOML file is `$FRP_JUMP_CONFIG_FILE` if set, otherwise the first of these
 that exists:
 
 ```
-./frp-jump.toml
 ~/.config/frp-jump/config.toml
 /etc/frp-jump/config.toml
 ```
+
+The current directory is never searched: a root command run from a directory
+another account controls would otherwise take its `data_dir`, and with it the
+frpc or frps binary it runs, from that account. Point `FRP_JUMP_CONFIG_FILE` at
+a file to use one from anywhere else.
 
 ```toml
 # /etc/frp-jump/config.toml

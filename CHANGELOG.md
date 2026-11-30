@@ -6,6 +6,22 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+### Changed
+
+- **`./frp-jump.toml` in the current directory is no longer read** (security
+  scan F6, Medium). A root command, such as `enroll` or `install-service`, run
+  from a directory another account controls took its `data_dir`, and with it the
+  frpc or frps binary it then ran, from that account's file. The config file is
+  now `$FRP_JUMP_CONFIG_FILE`, `~/.config/frp-jump/config.toml` or
+  `/etc/frp-jump/config.toml`. If you kept settings in `./frp-jump.toml`, move
+  the file to one of those, or point `FRP_JUMP_CONFIG_FILE` at it.
+
+### Fixed
+
+- `frp-jump-server` admin commands run with `sudo -u <service account>` from a
+  directory that account cannot enter crashed with `PermissionError:
+  'frp-jump.toml'` before doing anything.
+
 ## [0.3.29] - 2026-11-30
 
 ### Fixed

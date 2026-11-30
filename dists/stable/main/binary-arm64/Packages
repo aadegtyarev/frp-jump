@@ -1,0 +1,19 @@
+Package: frp-jump-client
+Version: 0.3.30
+Architecture: arm64
+Maintainer: Alexander Degtyarev <adegtyarev.ap@gmail.com>
+Recommends: tmux
+Filename: pool/main/frp-jump-client_0.3.30_arm64.deb
+Size: 20429236
+MD5sum: fa681a0620b1289a57405c23cfb5f32e
+SHA1: a36067dfe877ca55be0d1c18c0a09e7f715c1398
+SHA256: cd9ec06f5ff735649708a8a2142cbb7a5035cf19d6b9ef3a6117f7f2177efc97
+Section: net
+Priority: optional
+Homepage: https://github.com/aadegtyarev/frp-jump
+Description: frp-jump tunnel agent (self-contained)
+ P2P-with-relay-fallback ssh/http/tcp tunnel client agent. Ships its own
+ Python 3.12 runtime under /opt/frp-jump-client -- does not touch or
+ require the system Python/pip. Recommends tmux: with it the frp-jump
+ Android app keeps terminal sessions alive across a dropped connection.
+

@@ -1,0 +1,40 @@
+Architectures: amd64 arm64 armhf
+Codename: stable
+Components: main
+Date: Mon, 30 Nov 2026 21:09:56 +0000
+Description: frp-jump package repository
+Label: frp-jump
+Origin: frp-jump
+Suite: stable
+MD5Sum:
+ 5dcf269d09d4ab21c1955b561409722d              193 Release
+ c7690a41e018a908e40a056ea434db90              784 main/binary-amd64/Packages
+ d1fc4399fd88882cb78e34db75a21a1b              531 main/binary-amd64/Packages.gz
+ 2e4e5d5ef1ae3d53476c081dd3a11ea2              784 main/binary-arm64/Packages
+ 67af66766fbb68d81c4df67c0c31b9fe              535 main/binary-arm64/Packages.gz
+ ef574daa80055583ebd4a7477802d146              784 main/binary-armhf/Packages
+ 413cd9f0832596420204864812979d02              535 main/binary-armhf/Packages.gz
+SHA1:
+ 5ac483a8fd31fc5e22adf97c9c7cce01a7dbe813              193 Release
+ fec2a1d9d64ef3a1f1414ecaaed4f684cab5d980              784 main/binary-amd64/Packages
+ caec2e5fddafe55f48a3962caaa98b48aac52f52              531 main/binary-amd64/Packages.gz
+ ae15c09104d25b3c573c45200377bc0e97e32a25              784 main/binary-arm64/Packages
+ 8398de897c2d13ffe9883bd8c89d3da5c71b5791              535 main/binary-arm64/Packages.gz
+ f31ea4c2fe51c004027b7fe4dc4290090187bd04              784 main/binary-armhf/Packages
+ 0d3fbf52ce131f82a7ac6e42e3dfed1aff43fd74              535 main/binary-armhf/Packages.gz
+SHA256:
+ 79e9458b607491706920db9f9c03b0ebda29624e5333b156c4f59b2fb3735fa7              193 Release
+ 9f413c46f22782332f775615cbac3884260419315da2dc00d380a1e3209c88dd              784 main/binary-amd64/Packages
+ 53cf1343081854414a2f86c417ba4c33645925d2007dbd41d91456790f595a59              531 main/binary-amd64/Packages.gz
+ 660e659faf0970f4ab8696b515f674efc5cb4e76faf3f7f8dc49f8fdc2c898b7              784 main/binary-arm64/Packages
+ 5d7e77a3fa5753ec39f3ebf8491368e9fcf2f05c25f2877e82676cc9b6174369              535 main/binary-arm64/Packages.gz
+ 122b0dbd3468df18e20b0835d00b00788225af7477f42318aa3e516ce3b966c3              784 main/binary-armhf/Packages
+ 35b31a9d274d58b8a494629cec51f7e9cbbbe24f72374ee1e81f7098870cd930              535 main/binary-armhf/Packages.gz
+SHA512:
+ 16b7fd9bb3d71382f12c1b915ac088ef93cd05f3927516ca3f5aeb2fabfd1726750b8ebc9ab48ce7a842e7e09a12f1650a34c0c1bb5d3289c48589619e079103              193 Release
+ 13b376460f376166cda07d8af13e2c2ac05da940e67277a88205f81233573583a5c1498db2d4810866f3097c759b7dbd5882d0ea908675103f3bed70bfcfa76c              784 main/binary-amd64/Packages
+ f850a06c954f505ddcc3a00b0ef9581100d5665e4782f5314aa2ebf4a64c2f72fef489fb2362ed8d2cc70ae7891c33b493b83119fedd326c81d0b3ccc21fcc94              531 main/binary-amd64/Packages.gz
+ 2cd6c60c86216772690444443f8a4ea6c76037e7585338a7cf0058498ac4c7c101f1c6e16377026503551cde46d31d140a33fd6f29b3aa5fd5567fa240fa4331              784 main/binary-arm64/Packages
+ 50472ad8d7bf02a63079e47297faac5d41860afd58049eb9f3aca174106ab4b7a8dcff6c4bdef004fce8e0012cee57c98a66d819895882f1bb14607ad8378b9d              535 main/binary-arm64/Packages.gz
+ d95155f89cd9d3ea6d357d91c063c6d2748bc62b055cc0677c4e0a9df7a29871adb679ac68f69f9bc0e16f148e97d032eb70cbbca52e4c596f2488b26c9594bb              784 main/binary-armhf/Packages
+ 40f36e13a73a509bec8da44036a7c0731f2ddb4d9b78cbf1309a1152c61017bd33abb2c9e9cf37d1df99bc9a103ba7f73ae9a7de7d23abc792ffe24a04d23e5d              535 main/binary-armhf/Packages.gz

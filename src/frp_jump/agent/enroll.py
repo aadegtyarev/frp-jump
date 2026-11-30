@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -64,11 +65,29 @@ def enroll_by_key(
 ) -> AgentState:
     """Enroll using an already-registered SSH key instead of a one-time
     token: prove possession of the private key at ``identity_path`` by
-    signing a server-issued challenge (see ``common/ssh_signing.py``)."""
+    signing a server-issued challenge (see ``common/ssh_signing.py``).
+
+    The signed message names the host this client dialled, so a server
+    that passes the challenge on from another one gets a signature that
+    other server refuses. A server too old to check that would accept the
+    old bare-nonce signature from anyone who relays it, so this refuses to
+    enroll by key with it at all."""
     try:
         control_url = require_https_url(control_url)
     except ControlURLValueError as exc:
         raise EnrollError(str(exc)) from exc
+    server_host = ssh_signing.canonical_host(urlsplit(control_url).hostname or "")
+    try:
+        resp = httpx.get(
+            f"{control_url}{AGENT_API_PREFIX}/version", timeout=_ENROLL_TIMEOUT_SECONDS
+        )
+    except httpx.HTTPError as exc:
+        raise EnrollError(f"could not reach {control_url}: {exc}") from exc
+    if resp.status_code != 200:
+        raise EnrollError(f"version check failed ({resp.status_code}): {resp.text}")
+    # An old server sends no "features" key at all.
+    if ssh_signing.FEATURE_ENROLL_V2 not in (resp.json().get("features") or []):
+        raise EnrollError(ssh_signing.SERVER_TOO_OLD_FOR_KEY_ENROLL)
     try:
         resp = httpx.post(
             f"{control_url}{AGENT_API_PREFIX}/enroll/challenge",
@@ -81,9 +100,10 @@ def enroll_by_key(
         raise EnrollError(f"could not start key-based enroll ({resp.status_code}): {resp.text}")
     challenge = resp.json()
 
+    message = ssh_signing.enroll_message(server_host, base64.b64decode(challenge["challenge"]))
     try:
         signature = ssh_signing.sign(
-            identity_path, base64.b64decode(challenge["challenge"])
+            identity_path, message, namespace=ssh_signing.ENROLL_NAMESPACE
         )
     except ssh_signing.SshSigningError as exc:
         raise EnrollError(f"could not sign the challenge with {identity_path}: {exc}") from exc
@@ -92,6 +112,7 @@ def enroll_by_key(
         "challenge_id": challenge["challenge_id"],
         "signature": base64.b64encode(signature).decode("ascii"),
         "requested_name": name,
+        "server_name": server_host,
     }
     try:
         resp = httpx.post(

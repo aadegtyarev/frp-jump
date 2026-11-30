@@ -677,8 +677,14 @@ def create_enroll_challenge(
 
 
 def _verify_enroll_challenge(
-    session: Session, challenge_id: str, signature_b64: str
+    session: Session, challenge_id: str, signature_b64: str, *, server_name: str | None
 ) -> tuple[EnrollChallenge, User]:
+    """``server_name`` is the host the client says it dialled, already
+    checked by the caller to be one of this server's own names, and the
+    signature must cover it (``ssh_signing.enroll_message``). None means an
+    old client that signed the bare nonce: refused, because a bare-nonce
+    signature made for another server is exactly what that server could
+    relay here to enroll a device into the key owner's account."""
     if challenge_id.startswith(challenges.PREFIX):
         try:
             record = challenges.read(session, challenge_id)
@@ -711,16 +717,31 @@ def _verify_enroll_challenge(
     # whether a given fingerprint is registered, exactly what routing an
     # unknown fingerprint through this same error path was meant to hide.
     verify_key = user.ssh_public_key if user is not None else _TIMING_DECOY_PUBLIC_KEY
-    if not ssh_signing.verify(verify_key, challenge_bytes, signature) or user is None:
+    if server_name is None:
+        # Never accepted, only named, so an old client prints why. Telling
+        # "too old" apart needs a valid signature by the key, so it reveals
+        # nothing to anyone but the key's holder.
+        if ssh_signing.verify(verify_key, challenge_bytes, signature) and user is not None:
+            raise ValidationError(ssh_signing.CLIENT_TOO_OLD_FOR_KEY_ENROLL)
+        raise ValidationError("signature verification failed")
+    message = ssh_signing.enroll_message(server_name, challenge_bytes)
+    verified = ssh_signing.verify(
+        verify_key, message, signature, namespace=ssh_signing.ENROLL_NAMESPACE
+    )
+    if not verified or user is None:
         raise ValidationError("signature verification failed")
     return record, user
 
 
-def peek_enroll_challenge(session: Session, challenge_id: str, signature_b64: str) -> User:
+def peek_enroll_challenge(
+    session: Session, challenge_id: str, signature_b64: str, *, server_name: str | None
+) -> User:
     """Validate a signed enroll challenge without consuming it -- lets the
     caller learn which user it belongs to (to validate a requested device
     name) before asking the CA to issue anything. See ``peek_enroll_token``."""
-    _, user = _verify_enroll_challenge(session, challenge_id, signature_b64)
+    _, user = _verify_enroll_challenge(
+        session, challenge_id, signature_b64, server_name=server_name
+    )
     return user
 
 
@@ -729,13 +750,17 @@ def redeem_enroll_challenge(
     challenge_id: str,
     signature_b64: str,
     *,
+    server_name: str | None,
     cert_serial: str,
     agent_version: str | None = None,
     requested_name: str | None = None,
 ) -> EnrolledDevice:
     """Verify a signed enroll challenge and create the device it names --
-    the key-based counterpart to ``redeem_enroll_token``."""
-    record, user = _verify_enroll_challenge(session, challenge_id, signature_b64)
+    the key-based counterpart to ``redeem_enroll_token``. ``server_name``:
+    see ``_verify_enroll_challenge``."""
+    record, user = _verify_enroll_challenge(
+        session, challenge_id, signature_b64, server_name=server_name
+    )
     device, api_token = _build_device_for_owner(
         session,
         owner_user_id=user.id,

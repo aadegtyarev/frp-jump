@@ -54,8 +54,17 @@ frp-jump-server users add-key alice.pub --label alice
 From then on Alice enrolls devices herself, by signing a server-issued challenge
 with her private key. Both signing and verification shell out to OpenSSH — the
 same mechanism git uses for signed commits. The signature is namespaced to
-`frp-jump-enroll`, so it cannot be replayed in another context, and the private
-key never leaves the device that holds it.
+`frp-jump-enroll-v2`, so it cannot be replayed in another context, and the
+private key never leaves the device that holds it.
+
+The signed message names the host the client dialled, next to the server's
+nonce. Without that, a server Alice enrolled with, someone else's or one behind
+a look-alike link, could hand her client another server's nonce and redeem her
+signature there, getting a device in her account. Now that other server sees a
+name that is not its own and refuses. It accepts only its `public_base_url` host
+and `relay_public_addr`, so a client reaching the API under some other name
+enrolls with a token instead. Both sides need 0.3.30 or newer to enroll by key;
+each tells you which one to upgrade.
 
 Enrollment challenges carry a server authentication code. Requesting more
 challenges cannot invalidate an existing one, and anonymous requests do not
@@ -226,8 +235,8 @@ you hold it, and the current one, to prove you are the account's owner. A bearer
 token stolen from one device is therefore not enough to take over the account.
 
 Both keys sign a message the client builds itself, the server's nonce plus the
-new key's fingerprint, namespaced to `frp-jump-set-key` rather than
-`frp-jump-enroll`. A signature you gave while enrolling, even with a hostile
+new key's fingerprint, namespaced to `frp-jump-set-key` rather than the
+enrollment namespace. A signature you gave while enrolling, even with a hostile
 server, cannot stand in for the current key's approval, and that approval only
 covers the one new key it names. The server advertises this scheme as the
 `set-key-v2` feature. It refuses signatures made the old way, over the bare

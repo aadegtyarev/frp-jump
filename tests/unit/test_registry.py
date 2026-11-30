@@ -45,8 +45,14 @@ def _make_user_with_key(db_session, tmp_path: Path, label: str | None = None):
     return user, key_path
 
 
-def _sign_challenge(key_path: Path, challenge_b64: str) -> str:
-    signature = ssh_signing.sign(key_path, base64.b64decode(challenge_b64))
+_SERVER = "relay.example.com"
+
+
+def _sign_challenge(key_path: Path, challenge_b64: str, server: str = _SERVER) -> str:
+    """Sign an enroll challenge the way `client enroll <url> <key>` does,
+    for a client that dialled ``server``."""
+    message = ssh_signing.enroll_message(server, base64.b64decode(challenge_b64))
+    signature = ssh_signing.sign(key_path, message, namespace=ssh_signing.ENROLL_NAMESPACE)
     return base64.b64encode(signature).decode("ascii")
 
 
@@ -1270,7 +1276,8 @@ def test_redeem_enroll_challenge_rejects_an_unregistered_fingerprint_like_a_bad_
     signature_b64 = _sign_challenge(key_path, challenge.challenge)
     with pytest.raises(registry.ValidationError, match="signature verification failed"):
         registry.redeem_enroll_challenge(
-            db_session, challenge.id, signature_b64, cert_serial="1", requested_name="wb01"
+            db_session, challenge.id, signature_b64, server_name=_SERVER,
+            cert_serial="1", requested_name="wb01"
         )
 
 
@@ -1285,6 +1292,7 @@ def test_enroll_challenge_round_trip_creates_a_device(db_session, tmp_path) -> N
         db_session,
         challenge.id,
         signature_b64,
+        server_name=_SERVER,
         cert_serial="1",
         requested_name="wb01",
     )
@@ -1299,11 +1307,14 @@ def test_peek_enroll_challenge_does_not_consume_it(db_session, tmp_path) -> None
     )
     signature_b64 = _sign_challenge(key_path, challenge.challenge)
 
-    peeked = registry.peek_enroll_challenge(db_session, challenge.id, signature_b64)
+    peeked = registry.peek_enroll_challenge(
+        db_session, challenge.id, signature_b64, server_name=_SERVER
+    )
     assert peeked.id == user.id
     # still usable afterwards
     registry.redeem_enroll_challenge(
-        db_session, challenge.id, signature_b64, cert_serial="1", requested_name="wb01"
+        db_session, challenge.id, signature_b64, server_name=_SERVER,
+        cert_serial="1", requested_name="wb01"
     )
 
 
@@ -1314,11 +1325,13 @@ def test_redeem_enroll_challenge_cannot_be_reused(db_session, tmp_path) -> None:
     )
     signature_b64 = _sign_challenge(key_path, challenge.challenge)
     registry.redeem_enroll_challenge(
-        db_session, challenge.id, signature_b64, cert_serial="1", requested_name="wb01"
+        db_session, challenge.id, signature_b64, server_name=_SERVER,
+        cert_serial="1", requested_name="wb01"
     )
     with pytest.raises(registry.NotFoundError):
         registry.redeem_enroll_challenge(
-            db_session, challenge.id, signature_b64, cert_serial="2", requested_name="wb02"
+            db_session, challenge.id, signature_b64, server_name=_SERVER,
+            cert_serial="2", requested_name="wb02"
         )
 
 
@@ -1335,12 +1348,63 @@ def test_redeem_enroll_challenge_rejects_a_signature_from_the_wrong_key(
     wrong_signature_b64 = _sign_challenge(other_key_path, challenge.challenge)
     with pytest.raises(registry.ValidationError):
         registry.redeem_enroll_challenge(
-            db_session, challenge.id, wrong_signature_b64, cert_serial="1", requested_name="wb01"
+            db_session, challenge.id, wrong_signature_b64, server_name=_SERVER,
+            cert_serial="1", requested_name="wb01"
         )
+
+
+def test_a_signature_made_while_enrolling_with_another_server_is_refused(
+    db_session, tmp_path
+) -> None:
+    """What a server the owner enrolled with could relay here: the owner's
+    client signed this server's nonce, but named the server it dialled."""
+    user, key_path = _make_user_with_key(db_session, tmp_path)
+    challenge = registry.create_enroll_challenge(
+        db_session, fingerprint=user.ssh_key_fingerprint, ttl=_TTL
+    )
+    relayed = _sign_challenge(key_path, challenge.challenge, server="evil.example")
+    with pytest.raises(registry.ValidationError, match="signature verification failed"):
+        registry.redeem_enroll_challenge(
+            db_session,
+            challenge.id,
+            relayed,
+            server_name=_SERVER,
+            cert_serial="1",
+            requested_name="evil",
+        )
+
+
+def test_a_key_enroll_signed_the_old_way_is_refused_and_named(db_session, tmp_path) -> None:
+    """The bare nonce in the old namespace is exactly what another server
+    could relay; a valid one is never accepted, only told apart so an old
+    client prints why."""
+    user, key_path = _make_user_with_key(db_session, tmp_path)
+    challenge = registry.create_enroll_challenge(
+        db_session, fingerprint=user.ssh_key_fingerprint, ttl=_TTL
+    )
+    old_way = base64.b64encode(
+        ssh_signing.sign(key_path, base64.b64decode(challenge.challenge))
+    ).decode("ascii")
+    with pytest.raises(registry.ValidationError, match="too old to enroll by key"):
+        registry.redeem_enroll_challenge(
+            db_session,
+            challenge.id,
+            old_way,
+            server_name=None,
+            cert_serial="1",
+            requested_name="wb01",
+        )
+    with pytest.raises(registry.ValidationError, match="signature verification failed"):
+        registry.peek_enroll_challenge(db_session, challenge.id, "AAAA", server_name=None)
 
 
 def test_redeem_enroll_challenge_rejects_unknown_challenge_id(db_session) -> None:
     with pytest.raises(registry.NotFoundError):
         registry.redeem_enroll_challenge(
-            db_session, "no-such-challenge", "sig", cert_serial="1", requested_name="wb01"
+            db_session,
+            "no-such-challenge",
+            "sig",
+            server_name=_SERVER,
+            cert_serial="1",
+            requested_name="wb01",
         )

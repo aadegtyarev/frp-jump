@@ -55,6 +55,11 @@ frp-jump-client enroll https://tunnel.example.com ~/.ssh/id_ed25519 --name lapto
 sudo frp-jump-client enroll https://tunnel.example.com 4f9c2e... --name wb01
 ```
 
+Enrolling with a key needs the client and the server both on 0.3.30 or newer,
+and the URL's host must be the server's `public_base_url` host or its
+`relay_public_addr`: the signature names the host you dialled, so it is good
+for that server only. Otherwise enroll with a token.
+
 ## install-service
 
 ```

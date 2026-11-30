@@ -15,6 +15,7 @@ from frp_jump.common.api import AGENT_API_PREFIX
 from frp_jump.common.pki import CertificateAuthority
 from frp_jump.common.settings import Settings
 from frp_jump.server import api as agent_api
+from frp_jump.server.body_limit import BodySizeLimitMiddleware
 
 # A relay box is reachable from the whole internet by construction (see
 # docs/configuration.md's "Ports and firewalls") -- anything that identifies what's
@@ -32,6 +33,7 @@ def create_app(*, settings: Settings, engine: Engine, ca: CertificateAuthority) 
     app.state.engine = engine
     app.state.ca = ca
     app.include_router(agent_api.router, prefix=AGENT_API_PREFIX, tags=["agent"])
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.api_max_body_bytes)
 
     @app.get("/", include_in_schema=False)
     def _index() -> HTMLResponse:

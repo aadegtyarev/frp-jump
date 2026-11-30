@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     # control-plane API
     api_host: str = "0.0.0.0"
     api_port: int = 8443
+    # Larger request bodies get 413 before they are read into memory. Real
+    # agent requests are a few KiB; 1 MiB matches nginx's default
+    # client_max_body_size, so a server behind nginx sees no change.
+    api_max_body_bytes: int = 1024 * 1024
     tls_cert_file: Path | None = None
     tls_key_file: Path | None = None
     # `server run` refuses to bind a non-loopback api_host with no TLS

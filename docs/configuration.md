@@ -50,6 +50,7 @@ The only setting with no usable default is `relay_public_addr`. Both
 | `relay_require_device_auth` | `true` | Authenticate relay clients by device token; temporarily set `false` while upgrading older clients |
 | `api_host` | `0.0.0.0` | Where the control-plane API listens |
 | `api_port` | `8443` | The control-plane API's port |
+| `api_max_body_bytes` | `1048576` | Larger request bodies get 413 before they are read. Real agent requests are a few KiB |
 | `tls_cert_file` | *none* | Full-chain certificate, to serve HTTPS directly |
 | `tls_key_file` | *none* | The matching private key |
 | `allow_insecure_bind` | `false` | Permit a public `api_host` with no TLS. See below |

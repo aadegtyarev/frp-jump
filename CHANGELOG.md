@@ -6,6 +6,8 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-11-30
+
 ### Fixed
 
 - **Medium: a signature given while enrolling could approve a `set-key`.**

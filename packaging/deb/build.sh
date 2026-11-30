@@ -59,7 +59,7 @@ Section: net
 Priority: optional
 Architecture: $DEB_ARCH
 Recommends: tmux
-Maintainer: Alexander Degtyarev <a.degtyarev@struhe.com>
+Maintainer: Alexander Degtyarev <adegtyarev.ap@gmail.com>
 Description: frp-jump tunnel agent (self-contained)
  P2P-with-relay-fallback ssh/http/tcp tunnel client agent. Ships its own
  Python 3.12 runtime under /opt/frp-jump-client -- does not touch or

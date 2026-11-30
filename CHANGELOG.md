@@ -6,6 +6,11 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+### Changed
+
+- The author and maintainer contact in the Python package and the `.deb` is
+  now adegtyarev.ap@gmail.com.
+
 ## [0.3.26] - 2026-11-30
 
 ### Fixed

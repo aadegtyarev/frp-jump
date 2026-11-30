@@ -434,6 +434,7 @@ def add_device(
             created_by=device.owner_user_id,
             ttl=datetime.timedelta(hours=settings.enroll_token_ttl_hours),
             device_name_hint=body.device_name_hint,
+            created_by_device_id=device.id,
         )
     except (registry.ValidationError, registry.ConflictError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc

@@ -9,8 +9,9 @@ import pytest
 from sqlalchemy import text
 from sqlmodel import select
 
-from frp_jump.common.models import Device
-from frp_jump.server import migrations
+from frp_jump.common.crypto import hash_token
+from frp_jump.common.models import Device, EnrollToken
+from frp_jump.server import migrations, registry
 from frp_jump.server.db import make_engine, make_session
 from frp_jump.server.migrations import MigrationError
 
@@ -101,7 +102,30 @@ def test_0_3_database_keeps_its_rows_and_gains_null_columns(tmp_path):
     assert (device.id, device.name, device.owner_user_id) == ("d1", "wb01", "u1")
     assert (device.cert_serial, device.agent_version, device.enabled) == ("42", "0.3.18", True)
     assert (device.label, device.icon, device.kind) == (None, None, None)
-    assert version_of(path) == 1
+    assert version_of(path) == migrations.CURRENT_VERSION
+    engine.dispose()
+
+
+def test_enroll_token_issued_before_migration_2_keeps_working(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    make_0_3_db(path)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO enroll_tokens (id, token_hash, device_name_hint, created_by, created_at, "
+        "expires_at) VALUES ('t1', ?, NULL, 'u1', '2026-01-01 00:00:00', '2999-01-01 00:00:00')",
+        (hash_token("pending-token"),),
+    )
+    conn.commit()
+    conn.close()
+
+    engine = make_engine(path)
+
+    with make_session(engine) as db:
+        token = db.exec(select(EnrollToken)).one()
+        assert (token.id, token.created_by_device_id) == ("t1", None)
+        registry.disable_device(db, "d1")
+        # unknown origin, like an admin's: not tied to the disabled device
+        assert registry.peek_enroll_token(db, "pending-token").id == "t1"
     engine.dispose()
 
 
@@ -113,7 +137,7 @@ def test_fresh_database_gets_current_tables_without_alter(tmp_path, monkeypatch)
     make_engine(path).dispose()
 
     assert altered == []
-    assert version_of(path) == 1
+    assert version_of(path) == migrations.CURRENT_VERSION
     assert set(NEW_COLUMNS) <= set(device_columns(path))
 
 
@@ -122,7 +146,9 @@ def test_memory_database_is_migrated_on_the_shared_connection():
 
     with make_session(engine) as db:
         assert db.exec(select(Device)).all() == []
-        assert db.exec(text("SELECT version FROM schema_version")).one() == (1,)
+        assert db.exec(text("SELECT version FROM schema_version")).one() == (
+            migrations.CURRENT_VERSION,
+        )
         columns = [row[1] for row in db.exec(text("PRAGMA table_info(devices)"))]
     assert set(NEW_COLUMNS) <= set(columns)
     raw = engine.raw_connection()
@@ -159,8 +185,11 @@ def test_read_only_database_with_pending_migration_is_refused(tmp_path, read_onl
     make_0_3_db(path)
     read_only(path)
 
-    with pytest.raises(MigrationError, match=r"needs a schema upgrade \(version 0 → 1\) but is "
-                       r"not writable by .+; run as the service account"):
+    with pytest.raises(
+        MigrationError,
+        match=rf"needs a schema upgrade \(version 0 → {migrations.CURRENT_VERSION}\) but is "
+        r"not writable by .+; run as the service account",
+    ):
         make_engine(path)
 
     assert "schema_version" not in table_names(path)
@@ -170,12 +199,13 @@ def test_read_only_database_with_pending_migration_is_refused(tmp_path, read_onl
 def test_newer_database_is_refused(tmp_path):
     path = tmp_path / "db.sqlite3"
     make_engine(path).dispose()
-    set_version(path, 2)
+    newer = migrations.CURRENT_VERSION + 1
+    set_version(path, newer)
 
     with pytest.raises(
         MigrationError,
-        match=r"database schema version 2 is newer than this frp-jump supports \(1\); "
-        r"upgrade frp-jump",
+        match=rf"database schema version {newer} is newer than this frp-jump supports "
+        rf"\({migrations.CURRENT_VERSION}\); upgrade frp-jump",
     ):
         make_engine(path)
 
@@ -227,7 +257,7 @@ def test_two_processes_migrate_a_0_3_file_once(tmp_path):
     columns = device_columns(path)
     for column in NEW_COLUMNS:
         assert columns.count(column) == 1
-    assert version_of(path) == 1
+    assert version_of(path) == migrations.CURRENT_VERSION
     assert version_rows(path) == 1
 
 
@@ -240,7 +270,7 @@ def test_two_processes_create_an_empty_file_once(tmp_path):
     tables = table_names(path)
     assert len(tables) == len(set(tables))
     assert {"devices", "users", "grants", "schema_version"} <= set(tables)
-    assert version_of(path) == 1
+    assert version_of(path) == migrations.CURRENT_VERSION
     assert version_rows(path) == 1
 
 
@@ -254,15 +284,20 @@ def test_runner_waiting_for_the_lock_sees_the_other_migration_and_does_nothing(
     # waiting for that lock.
     other = sqlite3.connect(path, isolation_level=None)
     other.execute("BEGIN IMMEDIATE")
-    migrations._migration_1(other)
+    for _, step in migrations.MIGRATIONS:
+        step(other)
     other.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
-    other.execute("INSERT INTO schema_version (version) VALUES (1)")
+    other.execute(
+        "INSERT INTO schema_version (version) VALUES (?)", (migrations.CURRENT_VERSION,)
+    )
 
     def must_not_run(*args):
         raise AssertionError("the runner must not write after another process migrated")
 
     monkeypatch.setattr(migrations, "_create_model_tables", must_not_run)
-    monkeypatch.setattr(migrations, "MIGRATIONS", [(1, must_not_run)])
+    monkeypatch.setattr(
+        migrations, "MIGRATIONS", [(v, must_not_run) for v, _ in migrations.MIGRATIONS]
+    )
     first_read = threading.Event()
     read_version = migrations._read_version
 
@@ -292,7 +327,7 @@ def test_runner_waiting_for_the_lock_sees_the_other_migration_and_does_nothing(
         other.close()
 
     assert outcome == ["ok"]
-    assert version_of(path) == 1
+    assert version_of(path) == migrations.CURRENT_VERSION
     assert version_rows(path) == 1
 
 

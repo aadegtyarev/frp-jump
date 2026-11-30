@@ -460,10 +460,16 @@ def create_enroll_token(
     created_by: str,
     ttl: datetime.timedelta,
     device_name_hint: str | None = None,
+    created_by_device_id: str | None = None,
 ) -> IssuedEnrollToken:
     """``device_name_hint=None`` defers naming to whoever redeems the token
     (``redeem_enroll_token``'s ``requested_name``) -- used when the issuer
-    doesn't know what the recipient wants to call their device."""
+    doesn't know what the recipient wants to call their device.
+
+    ``created_by_device_id`` is the device that minted it with its own
+    bearer token; disabling or deleting that device revokes the token (see
+    ``_revoke_enroll_tokens_minted_by``), so a stolen device token cannot
+    stash tokens that outlive the owner revoking the device."""
     if device_name_hint is not None:
         _check_name_free(session, created_by, device_name_hint)
     token = generate_token()
@@ -473,6 +479,7 @@ def create_enroll_token(
         device_name_hint=device_name_hint,
         created_by=created_by,
         expires_at=expires_at,
+        created_by_device_id=created_by_device_id,
     )
     session.add(record)
     session.commit()
@@ -497,6 +504,14 @@ def _find_valid_enroll_token(session: Session, token: str) -> EnrollToken:
         raise NotFoundError("enroll token revoked")
     if record.expires_at < _now():
         raise NotFoundError("enroll token expired")
+    if record.created_by_device_id is not None:
+        # Normally already revoked by disable/delete; this also covers a
+        # token minted in the same instant the device was disabled.
+        minter = session.get(Device, record.created_by_device_id)
+        if minter is None or not minter.enabled:
+            raise NotFoundError(
+                "enroll token revoked: the device that issued it is disabled or gone"
+            )
     return record
 
 
@@ -785,15 +800,33 @@ def get_device_by_name(session: Session, owner_user_id: str, name: str) -> Devic
     ).first()
 
 
+def _revoke_enroll_tokens_minted_by(session: Session, device_id: str) -> None:
+    """Revoke the unredeemed enroll tokens this device minted. Disabling or
+    deleting a device is how an owner contains a stolen device token, so
+    nothing that token issued may outlive it. Not undone by
+    ``enable_device``."""
+    session.execute(
+        sa_update(EnrollToken)
+        .where(
+            EnrollToken.created_by_device_id == device_id,
+            EnrollToken.used_at.is_(None),
+            EnrollToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=_now())
+    )
+
+
 def disable_device(session: Session, device_id: str) -> None:
     """Tear down and forbid new connections for this device, without
     losing its identity/enrollment -- reversible via ``enable_device``.
     The device's agent keeps authenticating and polling; its desired
     state (both what it exposes and what it consumes) just goes empty
-    until re-enabled."""
+    until re-enabled. Enroll tokens it minted and nobody redeemed yet are
+    revoked for good."""
     device = session.get(Device, device_id)
     if device is None:
         raise NotFoundError(f"no such device {device_id!r}")
+    _revoke_enroll_tokens_minted_by(session, device_id)
     device.enabled = False
     session.add(device)
     session.commit()
@@ -811,10 +844,12 @@ def enable_device(session: Session, device_id: str) -> None:
 def delete_device(session: Session, device_id: str) -> None:
     """Permanently remove a device (and its services/grants), freeing its
     name for reuse -- e.g. the device was wiped/replaced and you want to
-    re-enroll a new one under the same name. Not reversible."""
+    re-enroll a new one under the same name. Not reversible. Enroll tokens
+    it minted and nobody redeemed yet are revoked."""
     device = session.get(Device, device_id)
     if device is None:
         raise NotFoundError(f"no such device {device_id!r}")
+    _revoke_enroll_tokens_minted_by(session, device_id)
 
     # No SQLModel `Relationship()`s are declared between these tables (kept
     # deliberately flat/simple), so SQLAlchemy's unit-of-work has no FK

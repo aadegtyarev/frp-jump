@@ -159,6 +159,12 @@ class EnrollToken(SQLModel, table=True):
     expires_at: datetime.datetime
     used_at: datetime.datetime | None = None
     revoked_at: datetime.datetime | None = None
+    # Added by schema migration 2. The device whose bearer token minted
+    # this one (`client devices add-token`), so disabling or deleting that
+    # device also kills what it minted; None for an admin-issued token and
+    # for every token issued before the migration. No foreign key: a used
+    # token outlives the device that minted it.
+    created_by_device_id: str | None = None
 
 
 class Service(SQLModel, table=True):

@@ -6,6 +6,20 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Medium: enroll tokens minted with a stolen device token outlived the
+  device.** Whoever held a device's bearer token could mint any number of
+  24-hour enroll tokens with `devices add-token`, and disabling or deleting
+  that device left them valid, so the thief could enroll a fresh device after
+  the owner revoked the stolen one. A token now records the device that minted
+  it: `devices disable` and `devices delete`, by the owner or the admin, revoke
+  its unredeemed tokens, and a redemption is refused while the minting device
+  is disabled or gone. Re-enabling the device does not bring them back.
+  Admin-issued tokens are unaffected. The server runs schema migration 2 on
+  start; tokens issued before it are not tied to a device, so they keep
+  working until they expire (24 hours by default) or an admin revokes them.
+
 ## [0.3.28] - 2026-11-30
 
 ### Fixed

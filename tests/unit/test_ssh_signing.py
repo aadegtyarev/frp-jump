@@ -70,3 +70,14 @@ def test_verify_rejects_wrong_namespace(keypair):
 def test_fingerprint_rejects_garbage():
     with pytest.raises(ssh_signing.SshSigningError):
         ssh_signing.fingerprint("not a real key")
+
+
+def test_set_key_namespace_differs_from_the_enrollment_one():
+    assert ssh_signing.SET_KEY_NAMESPACE != ssh_signing.NAMESPACE
+
+
+def test_set_key_message_names_the_nonce_and_the_new_key():
+    message = ssh_signing.set_key_message(b"\x00nonce\n", "SHA256:abc")
+    assert message == b"frp-jump set-key v1\nchallenge AG5vbmNlCg==\nnew-key SHA256:abc\n"
+    assert message != ssh_signing.set_key_message(b"\x00nonce\n", "SHA256:other")
+    assert message != ssh_signing.set_key_message(b"other", "SHA256:abc")

@@ -164,6 +164,26 @@ def test_heartbeat_with_valid_token_succeeds(client, app_ctx) -> None:
     assert resp.status_code == 204
 
 
+def test_heartbeat_with_an_agent_version_over_the_cap_succeeds_without_storing_it(
+    client, app_ctx
+) -> None:
+    _app, engine, _ca = app_ctx
+    token = _make_admin_and_token(engine)
+    enrolled = client.post("/api/agent/enroll", json={"token": token}).json()
+    headers = {"Authorization": f"Bearer {enrolled['api_token']}"}
+    client.post("/api/agent/heartbeat", json={"agent_version": "1.0.0"}, headers=headers)
+
+    resp = client.post(
+        "/api/agent/heartbeat",
+        json={"agent_version": "v" * (registry.AGENT_VERSION_MAX_LENGTH + 1)},
+        headers=headers,
+    )
+
+    assert resp.status_code == 204
+    with make_session(engine) as db:
+        assert registry.get_device(db, enrolled["device_id"]).agent_version == "1.0.0"
+
+
 def test_heartbeat_with_wrong_token_is_rejected(client) -> None:
     resp = client.post(
         "/api/agent/heartbeat", json={}, headers={"Authorization": "Bearer bogus"}
@@ -703,6 +723,17 @@ def test_enroll_challenge_always_succeeds_even_for_an_unregistered_key(client) -
     assert resp.json()["challenge"]
 
 
+def _sign_set_key(key_path: Path, challenge_bytes: bytes, new_public_key: str) -> str:
+    """Sign a set-key challenge the way `client set-key` does."""
+    from frp_jump.common import ssh_signing
+
+    message = ssh_signing.set_key_message(
+        challenge_bytes, ssh_signing.fingerprint(new_public_key)
+    )
+    signature = ssh_signing.sign(key_path, message, namespace=ssh_signing.SET_KEY_NAMESPACE)
+    return base64.b64encode(signature).decode("ascii")
+
+
 def test_set_key_requires_proof_of_possession_of_the_new_key(client, app_ctx, tmp_path) -> None:
     """A bearer token alone must not be enough to repoint the account at
     an attacker-chosen key nobody has proven they hold."""
@@ -733,8 +764,6 @@ def test_set_key_requires_proof_of_possession_of_the_current_key(
     """The new-key signature alone must not be enough either -- a bearer
     token from one compromised device plus a freshly-generated attacker
     keypair must not be able to hijack the whole account."""
-    from frp_jump.common import ssh_signing
-
     _app, engine, _ca = app_ctx
     wb01_token, _owner_key_path, owner_id = _make_owner_with_key_and_token(engine, tmp_path, "wb01")
     wb01 = client.post("/api/agent/enroll", json={"token": wb01_token}).json()
@@ -751,16 +780,16 @@ def test_set_key_requires_proof_of_possession_of_the_current_key(
     challenge = challenge_resp.json()
 
     challenge_bytes = base64.b64decode(challenge["challenge"])
-    signature = ssh_signing.sign(key_path, challenge_bytes)
     # "current_signature" made with a key that is NOT the account's
     # actually-registered current key.
-    bogus_current_signature = ssh_signing.sign(attacker_key_path, challenge_bytes)
     resp = client.post(
         "/api/agent/users/set-key",
         json={
             "challenge_id": challenge["challenge_id"],
-            "signature": base64.b64encode(signature).decode("ascii"),
-            "current_signature": base64.b64encode(bogus_current_signature).decode("ascii"),
+            "signature": _sign_set_key(key_path, challenge_bytes, new_public_key),
+            "current_signature": _sign_set_key(
+                attacker_key_path, challenge_bytes, new_public_key
+            ),
         },
         headers=_auth(wb01["api_token"]),
     )
@@ -772,8 +801,6 @@ def test_set_key_requires_proof_of_possession_of_the_current_key(
 
 
 def test_set_key_rotates_the_callers_owner_key(client, app_ctx, tmp_path) -> None:
-    from frp_jump.common import ssh_signing
-
     _app, engine, _ca = app_ctx
     wb01_token, owner_key_path, owner_id = _make_owner_with_key_and_token(engine, tmp_path, "wb01")
     wb01 = client.post("/api/agent/enroll", json={"token": wb01_token}).json()
@@ -788,14 +815,12 @@ def test_set_key_rotates_the_callers_owner_key(client, app_ctx, tmp_path) -> Non
     challenge = challenge_resp.json()
 
     challenge_bytes = base64.b64decode(challenge["challenge"])
-    signature = ssh_signing.sign(key_path, challenge_bytes)
-    current_signature = ssh_signing.sign(owner_key_path, challenge_bytes)
     resp = client.post(
         "/api/agent/users/set-key",
         json={
             "challenge_id": challenge["challenge_id"],
-            "signature": base64.b64encode(signature).decode("ascii"),
-            "current_signature": base64.b64encode(current_signature).decode("ascii"),
+            "signature": _sign_set_key(key_path, challenge_bytes, new_public_key),
+            "current_signature": _sign_set_key(owner_key_path, challenge_bytes, new_public_key),
         },
         headers=_auth(wb01["api_token"]),
     )
@@ -809,8 +834,6 @@ def test_set_key_rotates_the_callers_owner_key(client, app_ctx, tmp_path) -> Non
 def test_set_key_rejects_a_signature_from_a_different_key_than_challenged(
     client, app_ctx, tmp_path
 ) -> None:
-    from frp_jump.common import ssh_signing
-
     _app, engine, _ca = app_ctx
     wb01_token, owner_key_path, _owner_id = _make_owner_with_key_and_token(engine, tmp_path, "wb01")
     wb01 = client.post("/api/agent/enroll", json={"token": wb01_token}).json()
@@ -829,18 +852,146 @@ def test_set_key_rejects_a_signature_from_a_different_key_than_challenged(
 
     # Signed with a DIFFERENT key than the one the challenge was issued
     # for -- must not rotate to the challenged key regardless.
-    signature = ssh_signing.sign(other_key_path, challenge_bytes)
-    current_signature = ssh_signing.sign(owner_key_path, challenge_bytes)
     resp = client.post(
         "/api/agent/users/set-key",
         json={
             "challenge_id": challenge["challenge_id"],
-            "signature": base64.b64encode(signature).decode("ascii"),
-            "current_signature": base64.b64encode(current_signature).decode("ascii"),
+            "signature": _sign_set_key(other_key_path, challenge_bytes, new_public_key),
+            "current_signature": _sign_set_key(owner_key_path, challenge_bytes, new_public_key),
         },
         headers=_auth(wb01["api_token"]),
     )
     assert resp.status_code == 400
+
+
+def test_set_key_rejects_an_enrollment_signature_as_the_current_key_proof(
+    client, app_ctx, tmp_path
+) -> None:
+    """Enrolling by key signs the bare nonce the server sends, under
+    ssh_signing.NAMESPACE. A hostile server the owner enrolls with can
+    hand out a set-key nonce taken from this server and collect that
+    signature -- it must not count as the current key's approval here."""
+    from frp_jump.common import ssh_signing
+
+    _app, engine, _ca = app_ctx
+    wb01_token, owner_key_path, owner_id = _make_owner_with_key_and_token(engine, tmp_path, "wb01")
+    wb01 = client.post("/api/agent/enroll", json={"token": wb01_token}).json()
+
+    attacker_key_path, attacker_public_key = _generate_keypair(tmp_path / "attacker")
+    challenge = client.post(
+        "/api/agent/users/set-key/challenge",
+        json={"public_key": attacker_public_key},
+        headers=_auth(wb01["api_token"]),
+    ).json()
+    challenge_bytes = base64.b64decode(challenge["challenge"])
+
+    # Exactly what agent/enroll.py's enroll_by_key signs for any server.
+    harvested = ssh_signing.sign(owner_key_path, challenge_bytes)
+    for current_signature in (
+        harvested,
+        # ...and the same bare bytes re-signed under the set-key namespace.
+        ssh_signing.sign(
+            owner_key_path, challenge_bytes, namespace=ssh_signing.SET_KEY_NAMESPACE
+        ),
+    ):
+        resp = client.post(
+            "/api/agent/users/set-key",
+            json={
+                "challenge_id": challenge["challenge_id"],
+                "signature": _sign_set_key(
+                    attacker_key_path, challenge_bytes, attacker_public_key
+                ),
+                "current_signature": base64.b64encode(current_signature).decode("ascii"),
+            },
+            headers=_auth(wb01["api_token"]),
+        )
+        assert resp.status_code == 400
+
+    with make_session(engine) as db:
+        owner = db.get(registry.User, owner_id)
+        assert owner.ssh_public_key.strip() != attacker_public_key.strip()
+
+
+def test_set_key_rejects_a_current_key_signature_for_another_new_key(
+    client, app_ctx, tmp_path
+) -> None:
+    """The owner's set-key approval names the key it rotates to: one
+    collected for the owner's own new key (say, by a hostile server
+    relaying this server's nonce) must not rotate to the attacker's."""
+    _app, engine, _ca = app_ctx
+    wb01_token, owner_key_path, owner_id = _make_owner_with_key_and_token(engine, tmp_path, "wb01")
+    wb01 = client.post("/api/agent/enroll", json={"token": wb01_token}).json()
+
+    _owner_new_key_path, owner_new_public_key = _generate_keypair(tmp_path / "owner-new")
+    attacker_key_path, attacker_public_key = _generate_keypair(tmp_path / "attacker")
+    challenge = client.post(
+        "/api/agent/users/set-key/challenge",
+        json={"public_key": attacker_public_key},
+        headers=_auth(wb01["api_token"]),
+    ).json()
+    challenge_bytes = base64.b64decode(challenge["challenge"])
+
+    resp = client.post(
+        "/api/agent/users/set-key",
+        json={
+            "challenge_id": challenge["challenge_id"],
+            "signature": _sign_set_key(attacker_key_path, challenge_bytes, attacker_public_key),
+            "current_signature": _sign_set_key(
+                owner_key_path, challenge_bytes, owner_new_public_key
+            ),
+        },
+        headers=_auth(wb01["api_token"]),
+    )
+    assert resp.status_code == 400
+
+    with make_session(engine) as db:
+        owner = db.get(registry.User, owner_id)
+        assert owner.ssh_public_key.strip() != attacker_public_key.strip()
+
+
+def test_set_key_names_a_client_too_old_for_it(client, app_ctx, tmp_path) -> None:
+    """A client from before the set-key namespace signs the bare nonce in
+    the enroll namespace. Still refused, but the answer, which such a
+    client prints as is, says to upgrade it."""
+    from frp_jump.common import ssh_signing
+
+    _app, engine, _ca = app_ctx
+    wb01_token, owner_key_path, owner_id = _make_owner_with_key_and_token(engine, tmp_path, "wb01")
+    wb01 = client.post("/api/agent/enroll", json={"token": wb01_token}).json()
+
+    key_path, new_public_key = _generate_keypair(tmp_path / "new")
+    challenge = client.post(
+        "/api/agent/users/set-key/challenge",
+        json={"public_key": new_public_key},
+        headers=_auth(wb01["api_token"]),
+    ).json()
+    challenge_bytes = base64.b64decode(challenge["challenge"])
+
+    # Exactly what a 0.3.25 client's set-key signs, with both keys.
+    resp = client.post(
+        "/api/agent/users/set-key",
+        json={
+            "challenge_id": challenge["challenge_id"],
+            "signature": base64.b64encode(
+                ssh_signing.sign(key_path, challenge_bytes)
+            ).decode("ascii"),
+            "current_signature": base64.b64encode(
+                ssh_signing.sign(owner_key_path, challenge_bytes)
+            ).decode("ascii"),
+        },
+        headers=_auth(wb01["api_token"]),
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == ssh_signing.CLIENT_TOO_OLD_FOR_SET_KEY
+
+    with make_session(engine) as db:
+        owner = db.get(registry.User, owner_id)
+        assert owner.ssh_public_key.strip() != new_public_key.strip()
+
+
+def test_version_advertises_set_key_v2(client) -> None:
+    body = client.get("/api/agent/version").json()
+    assert "set-key-v2" in body["features"]
 
 
 # --- device label and icon -------------------------------------------------

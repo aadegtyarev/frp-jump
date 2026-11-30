@@ -43,7 +43,6 @@ The only setting with no usable default is `relay_public_addr`. Both
 | --- | --- | --- |
 | `relay_public_addr` | *none* | The address devices dial to reach your relay. A domain or a bare IP |
 | `relay_bind_port` | `7000` | The relay's own listening port. Must be reachable from the internet |
-| `frps_admin_port` | `7500` | The relay's local admin API. Loopback only |
 | `relay_require_device_auth` | `true` | Authenticate relay clients by device token; temporarily set `false` while upgrading older clients |
 | `api_host` | `0.0.0.0` | Where the control-plane API listens |
 | `api_port` | `8443` | The control-plane API's port |
@@ -93,8 +92,6 @@ between its own heartbeats.
 | 7000/tcp | `relay_bind_port` | Always. Every enrolled device's frpc dials this |
 | 8443/tcp | `api_port` | Only if you serve HTTPS directly, with `--tls-cert`/`--tls-key` |
 | 443/tcp | — | Instead of 8443, if a reverse proxy terminates TLS |
-
-`frps_admin_port` (7500) binds `127.0.0.1` and never needs a rule.
 
 ### On each device, outbound
 

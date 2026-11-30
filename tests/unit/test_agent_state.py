@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +46,34 @@ def test_save_writes_file_with_restricted_permissions(tmp_path) -> None:
     save(tmp_path, _state())
     mode = (tmp_path / "state.json").stat().st_mode & 0o777
     assert mode == 0o600
+
+
+def test_save_does_not_chmod_a_symlink_swapped_in_for_the_temp_file(tmp_path, monkeypatch) -> None:
+    # Under `sudo ... enroll` save() runs as root in a data dir the service
+    # account owns; the account can swap the temp file for a symlink before
+    # the save finishes, and a chmod by name would change the link's target.
+    victim = tmp_path / "victim"
+    victim.write_text("not state")
+    victim.chmod(0o644)
+    real_fsync = os.fsync
+    swapped = []
+
+    def fsync_then_swap(fd) -> None:
+        real_fsync(fd)
+        if not swapped:
+            (tmp,) = tmp_path.glob(".state-*.tmp")
+            tmp.unlink()
+            tmp.symlink_to(victim)
+            swapped.append(tmp)
+
+    def no_chmod_by_name(*args, **kwargs) -> None:
+        pytest.fail(f"save() called chmod by name: {args!r}")
+
+    monkeypatch.setattr(os, "fsync", fsync_then_swap)
+    monkeypatch.setattr(os, "chmod", no_chmod_by_name)
+    save(tmp_path, _state())
+    assert swapped
+    assert victim.stat().st_mode & 0o777 == 0o644
 
 
 def test_save_leaves_no_temp_file_behind(tmp_path) -> None:
@@ -117,3 +147,95 @@ def test_update_state_waits_for_a_held_lock(tmp_path) -> None:
 
     assert done.is_set()
     assert load(tmp_path).disable_p2p is True
+
+
+def test_locked_creates_a_lock_file_only_its_owner_can_open(tmp_path) -> None:
+    import stat
+
+    from frp_jump.agent.state import lock_path, locked
+
+    with locked(tmp_path):
+        pass
+
+    mode = lock_path(tmp_path).lstat().st_mode
+    assert stat.S_ISREG(mode)
+    assert stat.S_IMODE(mode) == 0o600
+
+
+def test_locked_ignores_a_lock_held_on_the_old_world_readable_state_lock(tmp_path) -> None:
+    # Earlier versions locked a 0644 "state.lock"; a descriptor another account
+    # opened back then must not block anything now.
+    import fcntl
+    import threading
+
+    from frp_jump.agent.state import locked
+
+    legacy = tmp_path / "state.lock"
+    legacy.touch(mode=0o644)
+    done = threading.Event()
+
+    def take() -> None:
+        with locked(tmp_path):
+            done.set()
+
+    with open(legacy, "rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        threading.Thread(target=take, daemon=True).start()
+        assert done.wait(5)
+
+
+def _forbid_opens_outside_cwd(monkeypatch) -> None:
+    real_open = os.open
+
+    def guarded(path, *args, **kwargs):
+        text = os.fsdecode(path)
+        if os.path.isabs(text) or ".." in Path(text).parts or text.startswith("file:"):
+            pytest.fail(f"opened {text!r}")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", guarded)
+
+
+def test_locked_does_not_follow_a_symlink_planted_as_the_lock_file(tmp_path, monkeypatch) -> None:
+    from frp_jump.agent.state import lock_path, locked
+
+    monkeypatch.chdir(tmp_path)
+    data_dir = Path("data")
+    data_dir.mkdir()
+    lock_path(data_dir).symlink_to("victim")
+    _forbid_opens_outside_cwd(monkeypatch)
+
+    with pytest.raises(OSError), locked(data_dir):
+        pass
+
+    assert not (data_dir / "victim").exists()
+
+
+def test_locked_refuses_a_directory_planted_as_the_lock_file(tmp_path) -> None:
+    from frp_jump.agent.state import lock_path, locked
+
+    lock_path(tmp_path).mkdir()
+
+    with pytest.raises(OSError), locked(tmp_path):
+        pass
+
+
+def test_locked_under_root_hands_a_new_lock_file_to_the_data_dir_owner(
+    tmp_path, monkeypatch
+) -> None:
+    from frp_jump.agent.state import locked
+
+    if os.geteuid() == 0:
+        pytest.skip("needs a data dir owned by an account other than root")
+    chowned = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: chowned.append((uid, gid)))
+
+    with locked(tmp_path):
+        pass
+    with locked(tmp_path):
+        pass
+
+    owner = tmp_path.stat()
+    # Only the call that created the file re-owns it, never an existing file.
+    assert chowned == [(owner.st_uid, owner.st_gid)]

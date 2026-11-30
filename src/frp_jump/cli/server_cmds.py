@@ -35,7 +35,7 @@ try:
 
     from frp_jump.common.models import User
     from frp_jump.driver.frp.binaries import ensure_installed
-    from frp_jump.driver.frp.driver import FrpsRelayDriver, fetch_all_proxy_traffic
+    from frp_jump.driver.frp.driver import FrpsRelayDriver
     from frp_jump.server import bootstrap, registry, service_install
     from frp_jump.server.app import create_app
     from frp_jump.server.db import Session, make_engine, make_session
@@ -141,32 +141,6 @@ def _require_device(db: Session, owner: User, name: str):
     return device
 
 
-def _format_bytes(n: int) -> str:
-    value = float(n)
-    for unit in ("B", "KB", "MB", "GB"):
-        if value < 1024:
-            return f"{value:.0f}{unit}" if unit == "B" else f"{value:.1f}{unit}"
-        value /= 1024
-    return f"{value:.1f}TB"
-
-
-def _relayed_today(traffic_by_grant: dict[str, tuple[int, int]], grant_id: str) -> str | None:
-    """`None` when this grant has no data at all (frps unreachable, or it
-    has never connected) -- distinct from "0 bytes relayed", which means
-    it connected but stayed peer-to-peer. See `driver.frp.driver
-    .fetch_all_proxy_traffic`'s docstring for why this can only ever show
-    relayed traffic, never a p2p connection's. Takes the whole map (one
-    upfront `fetch_all_proxy_traffic` call) rather than looking up a
-    single grant itself, so reporting on many grants at once
-    (`devices list`/`users show`) costs one HTTP request, not one per
-    grant."""
-    traffic = traffic_by_grant.get(grant_id)
-    if traffic is None:
-        return None
-    bytes_in, bytes_out = traffic
-    return f"relayed today: {_format_bytes(bytes_in)} in / {_format_bytes(bytes_out)} out"
-
-
 def _device_label_text(label: str | None) -> Text:
     """A device label as a plain ``Text``. A str would go through Rich's
     markup and ``:emoji:`` processing, and the label is owner-written."""
@@ -219,12 +193,13 @@ def run() -> None:
         raise typer.Exit(1) from exc
 
     binaries = ensure_installed(settings.data_dir / "bin", version=settings.frp_version)
-    relay = FrpsRelayDriver(
-        binary=binaries.frps,
-        state_dir=settings.data_dir / "relay",
-        admin_port=settings.frps_admin_port,
-    )
+    relay = FrpsRelayDriver(binary=binaries.frps, state_dir=settings.data_dir / "relay")
     engine = _make_engine(settings)
+    # Before serving anything: an agent_version stored before its cap
+    # existed can be of any size, and every request from that device's
+    # token would load it again.
+    with make_session(engine) as db:
+        registry.clear_oversized_agent_versions(db)
     web_app = create_app(settings=settings, engine=engine, ca=ca)
 
     has_tls = bool(settings.tls_cert_file and settings.tls_key_file)
@@ -460,10 +435,6 @@ def users_show(label: str = typer.Argument(..., help="User label, from `users li
         frp-jump-server users show alice
     """
     settings = Settings()
-    # Same reasoning as devices_list: gather everything from the DB and
-    # close the session before the frps admin-API calls below, so a slow
-    # frps doesn't hold a read transaction open across a concurrent
-    # device's heartbeat commit.
     with _open_db(settings) as db:
         user = _require_user(db, label)
         devices = registry.list_devices_for_owner(db, user.id)
@@ -476,7 +447,6 @@ def users_show(label: str = typer.Argument(..., help="User label, from `users li
             for d in devices
         }
 
-    traffic_by_grant = fetch_all_proxy_traffic(settings.frps_admin_port)
     console.print(f"[bold]{label}[/bold] ({fingerprint})")
     if not devices:
         console.print("  (no devices)")
@@ -491,20 +461,9 @@ def users_show(label: str = typer.Argument(..., help="User label, from `users li
         console.print(line)
         exposed, consumed = grants_by_device[d.id]
         for g in exposed:
-            traffic = _relayed_today(traffic_by_grant, g.grant_id)
-            suffix = f" -- {traffic}" if traffic else ""
-            console.print(f"    exposes :{g.target_port}{suffix}")
+            console.print(f"    exposes :{g.target_port}")
         for g in consumed:
-            traffic = _relayed_today(traffic_by_grant, g.grant_id)
-            suffix = f" -- {traffic}" if traffic else ""
-            console.print(
-                f"    -> {g.exposer_device_name}:{g.target_port} ({g.protocol.value}){suffix}"
-            )
-    console.print(
-        "[dim]\"relayed today\" is bytes actually relayed through this server -- a "
-        "connection that's genuinely peer-to-peer reports nothing here even while "
-        "carrying real traffic (frp itself never counts p2p bytes anywhere).[/dim]"
-    )
+            console.print(f"    -> {g.exposer_device_name}:{g.target_port} ({g.protocol.value})")
 
 
 @users_app.command("delete")
@@ -548,12 +507,6 @@ def devices_list(
         frp-jump-server devices list --user alice
     """
     settings = Settings()
-    # Gather everything from the DB first and close the session before
-    # making any frps admin-API calls below -- those are network requests
-    # (up to a 5s timeout each, times however many grants exist) and must
-    # not happen while a read transaction is held open, or a concurrent
-    # device heartbeat (registry.record_heartbeat, every ~2s per device)
-    # can hit SQLite's busy-timeout and fail with "database is locked".
     with _open_db(settings) as db:
         devices = registry.list_devices_view(db)
         if user is not None:
@@ -566,7 +519,6 @@ def devices_list(
             for d in devices
         }
 
-    traffic_by_grant = fetch_all_proxy_traffic(settings.frps_admin_port)
     table = Table()
     table.add_column("Name")
     table.add_column("Device label")
@@ -585,16 +537,8 @@ def devices_list(
         online_text = "[green]online[/green]" if online else "[dim]offline[/dim]"
         last_seen = d.last_seen_at.isoformat() if d.last_seen_at else "never"
         exposed, consumed = grants_by_device[d.id]
-        parts = []
-        for g in exposed:
-            traffic = _relayed_today(traffic_by_grant, g.grant_id)
-            parts.append(f"exposes :{g.target_port}" + (f" ({traffic})" if traffic else ""))
-        for g in consumed:
-            traffic = _relayed_today(traffic_by_grant, g.grant_id)
-            parts.append(
-                f"-> {g.exposer_device_name}:{g.target_port}"
-                + (f" ({traffic})" if traffic else "")
-            )
+        parts = [f"exposes :{g.target_port}" for g in exposed]
+        parts += [f"-> {g.exposer_device_name}:{g.target_port}" for g in consumed]
         table.add_row(
             d.name,
             _device_label_text(d.label),
@@ -605,12 +549,6 @@ def devices_list(
             ", ".join(parts) or "—",
         )
     console.print(table)
-    console.print(
-        "[dim]\"relayed today\" is bytes actually relayed through this server -- a "
-        "connection that's genuinely peer-to-peer reports nothing here even while "
-        "carrying real traffic (frp itself never counts p2p bytes anywhere). See "
-        "docs/how-it-works.md's \"What this doesn't do\" section.[/dim]"
-    )
 
 
 @devices_app.command("delete")

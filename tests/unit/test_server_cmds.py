@@ -171,7 +171,7 @@ def test_devices_list_shows_online_and_offline(db_session, monkeypatch):
     assert "offline" in result.output
 
 
-def test_devices_list_shows_relayed_traffic_per_connection(db_session, monkeypatch):
+def test_devices_list_shows_each_connection(db_session, monkeypatch):
     admin = _make_user(db_session)
     issued_exposer = registry.create_enroll_token(
         db_session, device_name_hint="wb01", created_by=admin.id, ttl=_TTL
@@ -189,79 +189,17 @@ def test_devices_list_shows_relayed_traffic_per_connection(db_session, monkeypat
         target_port=22,
         protocol=ServiceProtocol.SSH,
     )
-    grant = registry.create_grant(
-        db_session, service_id=service.id, consumer_device_id=consumer.device.id
-    )
+    registry.create_grant(db_session, service_id=service.id, consumer_device_id=consumer.device.id)
 
-    monkeypatch.setattr(
-        server_cmds, "fetch_all_proxy_traffic", lambda admin_port: {grant.id: (100, 200)}
-    )
     monkeypatch.setattr(
         server_cmds, "_open_db", lambda settings: contextlib.nullcontext(db_session)
     )
 
-    result = runner.invoke(server_cmds.app, ["devices", "list"])
+    result = runner.invoke(server_cmds.app, ["devices", "list"], env={"COLUMNS": "200"})
 
     assert result.exit_code == 0, result.output
-    assert "relayed today" in result.output
-    assert "100" in result.output and "200" in result.output
-    assert "peer-to-peer" in result.output
-
-
-class _OrderTrackingDbContext:
-    """Wraps a real db_session so a test can observe *when* the DB session
-    closes relative to other calls -- used to prove the DB is never held
-    open across a blocking frps admin-API call (see devices_list/users_show:
-    a long-open read transaction there can make a concurrent device's
-    heartbeat commit fail with "database is locked")."""
-
-    def __init__(self, session, events: list[str]):
-        self._session = session
-        self._events = events
-
-    def __enter__(self):
-        return self._session
-
-    def __exit__(self, *exc_info):
-        self._events.append("db_closed")
-        return False
-
-
-def test_devices_list_closes_db_before_querying_frps_traffic(db_session, monkeypatch):
-    events: list[str] = []
-    monkeypatch.setattr(
-        server_cmds, "_open_db", lambda settings: _OrderTrackingDbContext(db_session, events)
-    )
-
-    def fake_fetch(admin_port):
-        events.append("frps_queried")
-        return {}
-
-    monkeypatch.setattr(server_cmds, "fetch_all_proxy_traffic", fake_fetch)
-
-    result = runner.invoke(server_cmds.app, ["devices", "list"])
-
-    assert result.exit_code == 0, result.output
-    assert events == ["db_closed", "frps_queried"]
-
-
-def test_users_show_closes_db_before_querying_frps_traffic(db_session, monkeypatch):
-    admin = _make_user(db_session)
-    events: list[str] = []
-    monkeypatch.setattr(
-        server_cmds, "_open_db", lambda settings: _OrderTrackingDbContext(db_session, events)
-    )
-
-    def fake_fetch(admin_port):
-        events.append("frps_queried")
-        return {}
-
-    monkeypatch.setattr(server_cmds, "fetch_all_proxy_traffic", fake_fetch)
-
-    result = runner.invoke(server_cmds.app, ["users", "show", admin.label])
-
-    assert result.exit_code == 0, result.output
-    assert events == ["db_closed", "frps_queried"]
+    assert "exposes :22" in result.output
+    assert "-> wb01:22" in result.output
 
 
 def test_admin_command_reports_a_newer_database_and_exits_1(tmp_path, monkeypatch):
@@ -281,6 +219,83 @@ def test_admin_command_reports_a_newer_database_and_exits_1(tmp_path, monkeypatc
     assert "schema version 99 is newer than this frp-jump supports" in result.output
 
 
+class _FakeRelayDriver:
+    def __init__(self, **kwargs):
+        pass
+
+    def apply(self, desired):
+        pass
+
+    def stop(self):
+        pass
+
+
+class _FakePolicyServer:
+    url = "http://127.0.0.1:1/policy"
+
+    def __init__(self, engine, *, require_device_auth):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+def test_run_clears_oversized_agent_versions_before_serving(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from frp_jump.common.settings import Settings
+    from frp_jump.server.db import make_engine, make_session
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("")
+    monkeypatch.setenv("FRP_JUMP_CONFIG_FILE", str(config_file))
+    settings = Settings(data_dir=tmp_path, relay_public_addr="127.0.0.1", api_host="127.0.0.1")
+    monkeypatch.setattr(server_cmds, "Settings", lambda: settings)
+    db_path = server_cmds.bootstrap.db_path(settings)
+    engine = make_engine(db_path)
+    with make_session(engine) as db:
+        admin = _make_user(db)
+        issued = registry.create_enroll_token(
+            db, device_name_hint="wb01", created_by=admin.id, ttl=_TTL
+        )
+        device_id = registry.redeem_enroll_token(db, issued.token, cert_serial="1").device.id
+    engine.dispose()
+    # Written straight to the table, as a server without the cap could have.
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE devices SET agent_version = ? WHERE id = ?", ("v" * 100_000, device_id))
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(
+        server_cmds.bootstrap, "load_or_create_ca", lambda s: SimpleNamespace(cert_pem=b"ca")
+    )
+    monkeypatch.setattr(
+        server_cmds.bootstrap,
+        "load_or_create_relay_cert",
+        lambda s, ca: SimpleNamespace(cert_pem=b"cert", key_pem=b"key"),
+    )
+    monkeypatch.setattr(
+        server_cmds, "ensure_installed", lambda d, *, version: SimpleNamespace(frps=d / "frps")
+    )
+    monkeypatch.setattr(server_cmds, "FrpsRelayDriver", _FakeRelayDriver)
+    monkeypatch.setattr(server_cmds, "RelayPolicyServer", _FakePolicyServer)
+    seen = []
+
+    def fake_serve(web_app, **kwargs):
+        with make_session(web_app.state.engine) as db:
+            seen.append(registry.get_device(db, device_id).agent_version)
+
+    monkeypatch.setattr(server_cmds.uvicorn, "run", fake_serve)
+
+    result = runner.invoke(server_cmds.app, ["run"])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [None]
+
+
 def _device_with_label(db_session, label):
     admin = _make_user(db_session)
     issued = registry.create_enroll_token(
@@ -297,7 +312,6 @@ def test_devices_list_prints_the_device_label_literally(db_session, monkeypatch,
     monkeypatch.setattr(
         server_cmds, "_open_db", lambda settings: contextlib.nullcontext(db_session)
     )
-    monkeypatch.setattr(server_cmds, "fetch_all_proxy_traffic", lambda admin_port: {})
 
     result = runner.invoke(server_cmds.app, ["devices", "list"], env={"COLUMNS": "200"})
 
@@ -312,7 +326,6 @@ def test_users_show_prints_the_device_label_literally(db_session, monkeypatch, l
     monkeypatch.setattr(
         server_cmds, "_open_db", lambda settings: contextlib.nullcontext(db_session)
     )
-    monkeypatch.setattr(server_cmds, "fetch_all_proxy_traffic", lambda admin_port: {})
 
     result = runner.invoke(server_cmds.app, ["users", "show", admin.label], env={"COLUMNS": "200"})
 

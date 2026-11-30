@@ -10,6 +10,7 @@ client), same as the OS's ``ssh``/``scp`` themselves.
 
 from __future__ import annotations
 
+import base64
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,6 +18,41 @@ from pathlib import Path
 #: Namespace tag for `-Y sign`/`-Y verify` -- scopes a signature to this
 #: use so it can never be replayed as, say, a git-commit signature.
 NAMESPACE = "frp-jump-enroll"
+
+#: Namespace for `client set-key`'s signatures, kept apart from
+#: ``NAMESPACE``: enrolling signs whatever bytes the server being enrolled
+#: with sends, so an enrollment signature handed to an untrusted server
+#: must never pass as a key-rotation approval on another one.
+SET_KEY_NAMESPACE = "frp-jump-set-key"
+
+#: The ``GET /version`` feature flag for set-key signatures over
+#: ``set_key_message`` in ``SET_KEY_NAMESPACE``. A server without it still
+#: wants the bare nonce signed in ``NAMESPACE``, so `client set-key` checks
+#: for it first and says which side to upgrade.
+FEATURE_SET_KEY_V2 = "set-key-v2"
+
+#: What the server answers a set-key signed the old way: the bare nonce in
+#: ``NAMESPACE``. Such a signature is never accepted, only named, so an old
+#: client prints why instead of a bare "signature verification failed".
+CLIENT_TOO_OLD_FOR_SET_KEY = (
+    "this frp-jump-client is too old for set-key on this server; "
+    "upgrade it to 0.3.26 or newer"
+)
+
+
+def set_key_message(challenge: bytes, new_key_fingerprint: str) -> bytes:
+    """The exact bytes both keys sign, under ``SET_KEY_NAMESPACE``, for
+    `client set-key`. The client builds this itself instead of signing
+    the server's bytes as-is, and it names the key being rotated *to*:
+    the current key's signature then approves only that one new key, so
+    a server relaying another server's challenge cannot reuse the
+    signature to rotate the account to a key of its own choosing. The
+    nonce is re-encoded as base64 so no field can carry a newline."""
+    return (
+        "frp-jump set-key v1\n"
+        f"challenge {base64.b64encode(challenge).decode('ascii')}\n"
+        f"new-key {new_key_fingerprint}\n"
+    ).encode()
 
 #: Fixed principal name for the single-key allowed-signers file `verify`
 #: builds on the fly -- there is only ever one candidate key per

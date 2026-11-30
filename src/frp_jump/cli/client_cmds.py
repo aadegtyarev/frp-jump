@@ -21,6 +21,7 @@ from rich.text import Text
 from frp_jump.agent import enroll as enroll_mod
 from frp_jump.agent import hosts, poller, service_install
 from frp_jump.agent.state import Profile, load, request_wake, update_state
+from frp_jump.common import ssh_signing
 from frp_jump.common.api import PROTOCOL_VERSION
 from frp_jump.common.device_display import FEATURE_DEVICE_DISPLAY, DeviceIcon
 from frp_jump.common.proxy_env import drop_ipv6_networks_from_no_proxy
@@ -425,6 +426,15 @@ def set_key_cmd(
     state = _require_state(settings)
     identity_path, public_key = _resolve_keypair(keyfile.expanduser())
     current_identity_path, _ = _resolve_keypair(current_keyfile.expanduser())
+    # Signatures for an older server would not verify there, and its
+    # answer would not say why.
+    _require_server_feature(
+        state,
+        ssh_signing.FEATURE_SET_KEY_V2,
+        "this server is too old for set-key from this client; upgrade frp-jump "
+        "on the server to 0.3.26 or newer, or ask its admin to run "
+        "`frp-jump-server users set-key`",
+    )
     try:
         poller.set_key(
             state, identity_path, public_key, current_identity_path=current_identity_path
@@ -1020,21 +1030,28 @@ def devices_list_cmd() -> None:
     console.print(_devices_table(devices, settings, title="Your devices"))
 
 
-def _require_device_display(state) -> None:
-    """Exit 1 unless the server advertises device labels and icons, so a
-    404 from the route itself can only mean "no such device"."""
+def _require_server_feature(state, feature: str, missing: str) -> None:
+    """Exit 1, printing ``missing``, unless the server advertises
+    ``feature`` in ``GET /version``."""
     try:
         info = poller.fetch_server_version(state)
     except poller.SyncError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     # An old server sends no "features" key at all.
-    if FEATURE_DEVICE_DISPLAY not in (info.get("features") or []):
-        console.print(
-            "[red]this server does not support device labels yet; "
-            "upgrade frp-jump on the server[/red]"
-        )
+    if feature not in (info.get("features") or []):
+        console.print(Text(missing, style="red"))
         raise typer.Exit(1)
+
+
+def _require_device_display(state) -> None:
+    """Exit 1 unless the server advertises device labels and icons, so a
+    404 from the route itself can only mean "no such device"."""
+    _require_server_feature(
+        state,
+        FEATURE_DEVICE_DISPLAY,
+        "this server does not support device labels yet; upgrade frp-jump on the server",
+    )
 
 
 def _set_display(name: str, changes: dict[str, str | None]) -> None:

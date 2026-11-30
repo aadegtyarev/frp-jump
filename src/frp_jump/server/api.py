@@ -38,7 +38,7 @@ except PackageNotFoundError:
 #: detect support only through this list; an old server sends no
 #: ``features`` key, which clients read as an empty list. It gates UI and
 #: commands, it is not a security boundary.
-FEATURES = [FEATURE_DEVICE_DISPLAY]
+FEATURES = [FEATURE_DEVICE_DISPLAY, ssh_signing.FEATURE_SET_KEY_V2]
 
 
 class VersionResponse(BaseModel):
@@ -350,7 +350,7 @@ class SetKeyChallengeRequest(BaseModel):
 
 class SetKeyChallengeResponse(BaseModel):
     challenge_id: str
-    challenge: str  # base64, sign this with the NEW key's private half
+    challenge: str  # base64 nonce, goes into ssh_signing.set_key_message
 
 
 @router.post("/users/set-key/challenge", response_model=SetKeyChallengeResponse)
@@ -379,8 +379,10 @@ def set_my_key_challenge(
 
 class SetKeyRequest(BaseModel):
     challenge_id: str
-    signature: str  # base64, over the challenge bytes, made with the NEW key
-    current_signature: str  # base64, same challenge bytes, made with the CURRENT key
+    # Both base64, over ssh_signing.set_key_message, namespace
+    # ssh_signing.SET_KEY_NAMESPACE -- see registry.redeem_key_rotation_challenge.
+    signature: str  # made with the NEW key
+    current_signature: str  # made with the CURRENT key
 
 
 @router.post("/users/set-key", status_code=status.HTTP_204_NO_CONTENT)

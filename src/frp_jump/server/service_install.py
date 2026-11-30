@@ -14,9 +14,12 @@ not just the unit file.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import pwd
 import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 from frp_jump.agent.service_install import (
@@ -91,6 +94,42 @@ def _read_env_value(env_path: Path, key: str) -> str | None:
     return None
 
 
+@contextlib.contextmanager
+def _as_system_user(name: str) -> Iterator[None]:
+    """Run the body with ``name``'s uid and gid (and no supplementary
+    groups) as the effective identity, then switch back.
+
+    ``bootstrap.initialize`` reads, creates and overwrites ``ca.crt``,
+    ``ca.key``, ``db.sqlite3`` and SQLite's journal files directly in the
+    data directory -- which this account owns, so once the service runs
+    it can replace any of those names with a symlink (``ca.key`` ->
+    ``/etc/shadow``, ``db.sqlite3`` -> ``/etc/nologin``). Root would
+    follow such a link on a later rerun of ``install-service`` and
+    truncate, overwrite or create the target; with the account's own
+    identity, the kernel lets the bootstrap reach only what the account
+    could already reach by itself.
+
+    Effective ids only, not a full ``setuid``: the rest of ``install``
+    still needs root afterwards (the unit, the wrapper, systemctl)."""
+    entry = pwd.getpwnam(name)
+    saved_euid, saved_egid, saved_groups = os.geteuid(), os.getegid(), os.getgroups()
+    # Groups and gid first: changing them needs root, which switching the
+    # uid gives up until it is switched back.
+    os.setgroups([])
+    try:
+        os.setegid(entry.pw_gid)
+        try:
+            os.seteuid(entry.pw_uid)
+            try:
+                yield
+            finally:
+                os.seteuid(saved_euid)
+        finally:
+            os.setegid(saved_egid)
+    finally:
+        os.setgroups(saved_groups)
+
+
 def install(
     *,
     system_user: str = "frp-jump",
@@ -147,7 +186,8 @@ def install(
     )
     settings = Settings(data_dir=data_dir, relay_public_addr=resolved_relay_addr)
     try:
-        bootstrap.initialize(settings)
+        with _as_system_user(system_user):
+            bootstrap.initialize(settings)
     except bootstrap.ConfigError as exc:
         raise ServiceInstallError(str(exc)) from exc
     chown_tree(data_dir, system_user)

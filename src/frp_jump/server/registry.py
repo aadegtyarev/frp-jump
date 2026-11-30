@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Final
 
 import sqlalchemy.exc
+from sqlalchemy import LargeBinary, cast, func, or_
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -171,6 +172,42 @@ def set_device_display(
     return device
 
 
+# --- agent version ---------------------------------------------------------
+#
+# The device reports it itself, at enrollment and on every heartbeat, even
+# while disabled. It lives in the devices row, which every request with the
+# device's token loads whole, so its size is capped: the client sends its
+# package version, a few dozen characters at most. Display only.
+
+AGENT_VERSION_MAX_LENGTH = 256
+# The most UTF-8 bytes a value within the cap can take.
+_AGENT_VERSION_MAX_BYTES = 4 * AGENT_VERSION_MAX_LENGTH
+
+
+def _storable_agent_version(agent_version: str | None) -> str | None:
+    """The reported version, or None when it is over the cap."""
+    if agent_version is None or len(agent_version) > AGENT_VERSION_MAX_LENGTH:
+        return None
+    return agent_version
+
+
+def clear_oversized_agent_versions(session: Session) -> int:
+    """Clear the stored agent_versions over the cap; return how many.
+
+    Writes are capped, but a server without the cap may have stored a
+    value of any size. SQLite's length() of text stops at the first NUL,
+    so the byte count backs it up: a value with a NUL in it is cleared
+    once it is over the most bytes a value within the cap can take.
+    """
+    too_long = or_(
+        func.length(Device.agent_version) > AGENT_VERSION_MAX_LENGTH,
+        func.length(cast(Device.agent_version, LargeBinary)) > _AGENT_VERSION_MAX_BYTES,
+    )
+    cleared = session.execute(sa_update(Device).where(too_long).values(agent_version=None))
+    session.commit()
+    return cleared.rowcount
+
+
 def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
 
@@ -288,7 +325,11 @@ def redeem_key_rotation_challenge(
     """Step 2: verify the challenge was signed by *both* the new key
     (``signature_b64``) and the owner's currently-registered key
     (``current_signature_b64``), then actually rotate -- the key-rotation
-    counterpart to ``redeem_enroll_challenge``.
+    counterpart to ``redeem_enroll_challenge``. Both signatures cover
+    ``ssh_signing.set_key_message`` (the nonce plus the new key's
+    fingerprint) under ``ssh_signing.SET_KEY_NAMESPACE``, never the bare
+    nonce: an enrollment signature is over bare server-chosen bytes, and
+    one made for another (possibly hostile) server must not count here.
 
     A bearer token alone (i.e. one compromised device) must not be enough
     to hijack the whole account -- that would let a single compromised
@@ -323,10 +364,27 @@ def redeem_key_rotation_challenge(
     except (ValueError, binascii.Error) as exc:
         session.rollback()
         raise ValidationError("malformed signature") from exc
-    if not ssh_signing.verify(record.public_key, challenge_bytes, signature):
+    try:
+        message = ssh_signing.set_key_message(
+            challenge_bytes, ssh_signing.fingerprint(record.public_key)
+        )
+    except ssh_signing.SshSigningError as exc:
+        # An unparseable new key could never verify either -- same answer.
         session.rollback()
+        raise ValidationError("signature verification failed") from exc
+    if not ssh_signing.verify(
+        record.public_key, message, signature, namespace=ssh_signing.SET_KEY_NAMESPACE
+    ):
+        session.rollback()
+        # A client from before SET_KEY_NAMESPACE signs the bare nonce in
+        # the enroll namespace. Rejected all the same; the answer only
+        # tells the person to upgrade it rather than doubt their keys.
+        if ssh_signing.verify(record.public_key, challenge_bytes, signature):
+            raise ValidationError(ssh_signing.CLIENT_TOO_OLD_FOR_SET_KEY)
         raise ValidationError("signature verification failed")
-    if not ssh_signing.verify(user.ssh_public_key, challenge_bytes, current_signature):
+    if not ssh_signing.verify(
+        user.ssh_public_key, message, current_signature, namespace=ssh_signing.SET_KEY_NAMESPACE
+    ):
         session.rollback()
         raise ValidationError("current-key signature verification failed")
 
@@ -477,7 +535,7 @@ def _build_device_for_owner(
         owner_user_id=owner_user_id,
         cert_serial=cert_serial,
         api_token_hash=hash_token(api_token),
-        agent_version=agent_version,
+        agent_version=_storable_agent_version(agent_version),
     )
     session.add(device)
     return device, api_token
@@ -800,8 +858,10 @@ def record_heartbeat(
     """``kind`` is lenient, unlike the owner's icon override: a value this
     server does not know (a newer device) or None leaves the stored kind
     untouched, so the heartbeat itself never fails over it. Only a known
-    value is ever stored."""
+    value is ever stored. Likewise an ``agent_version`` over
+    ``AGENT_VERSION_MAX_LENGTH`` leaves the stored version untouched."""
     device.last_seen_at = _now()
+    agent_version = _storable_agent_version(agent_version)
     if agent_version is not None:
         device.agent_version = agent_version
     if kind in _KNOWN_ICONS and kind != device.kind:

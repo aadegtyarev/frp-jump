@@ -47,17 +47,11 @@ querying the admin API; see docs/architecture.md for what a future
 improvement here would need (e.g. tailing frpc's log for
 hole-punch/fallback messages instead).
 
-Traffic accounting (see ``fetch_all_proxy_traffic``) has the mirror-image
-limitation, verified by reading fatedier/frp's own source
-(``server/proxy/xtcp.go`` vs. ``server/proxy/stcp.go``/``proxy.go``): frps
-only ever counts bytes for a proxy whose data actually flows through it.
-A grant's ``stcp`` proxy always does (relay, by construction), so frps's
-own admin API gives real numbers for it; a grant's ``xtcp`` proxy, when
-hole-punching succeeds, carries data directly between the two frpc
-processes, entirely bypassing frps -- and neither frps nor frpc counts
-that anywhere. So relayed bytes are the only traffic this project can
-ever report; a fully peer-to-peer grant is invisible to any counter and
-reports zero despite carrying real traffic.
+frps runs with no ``webServer`` at all. A restart applies its config, so
+it needs no reload API, and an admin API on a loopback port of the
+server would be open to every local account there: every tenant's
+grants, ports, client addresses and traffic, and routes that remove
+proxies.
 """
 
 from __future__ import annotations
@@ -90,32 +84,6 @@ _PORT_PICK_ATTEMPTS = 100
 
 def _fingerprint(config: dict) -> str:
     return hashlib.sha256(tomli_w.dumps(config).encode("utf-8")).hexdigest()
-
-
-def fetch_all_proxy_traffic(admin_port: int, *, timeout: float = 5.0) -> dict[str, tuple[int, int]]:
-    """Query the relay's own local admin API for every grant's *relayed*
-    traffic in one request -- frps's ``todayTrafficIn``/``todayTrafficOut``
-    counters for each ``stcp`` proxy (see this module's docstring for why
-    that's the only traffic frp itself ever tracks), keyed by grant_id
-    (undoing ``stcp_proxy_name``). One batched call instead of one per
-    grant matters for `devices list`/`users show`, which may report on
-    many grants at once. Returns ``{}`` if frps isn't reachable; a grant_id
-    missing from the result means frps has no record of it yet (nothing
-    has connected through it) -- same as a per-grant ``None`` used to."""
-    try:
-        resp = httpx.get(f"http://127.0.0.1:{admin_port}/api/proxy/stcp", timeout=timeout)
-    except httpx.HTTPError:
-        return {}
-    if resp.status_code != 200:
-        return {}
-    result: dict[str, tuple[int, int]] = {}
-    suffix = "-stcp"
-    for proxy in resp.json().get("proxies", []):
-        name = proxy.get("name", "")
-        if name.endswith(suffix):
-            grant_id = name[: -len(suffix)]
-            result[grant_id] = (proxy.get("todayTrafficIn", 0), proxy.get("todayTrafficOut", 0))
-    return result
 
 
 @dataclass(frozen=True)
@@ -319,20 +287,17 @@ class FrpsRelayDriver:
         *,
         binary: Path,
         state_dir: Path,
-        admin_port: int,
         supervisor: ProcessSupervisor | None = None,
     ) -> None:
         self._binary = binary
         self._config_path = state_dir / "frps.toml"
         self._tls_dir = state_dir / "tls"
-        self._admin_port = admin_port
         self._supervisor = supervisor or SubprocessSupervisor()
         self._fingerprint: str | None = None
 
     def apply(self, desired: RelayState) -> None:
         cert_file, key_file, ca_file, _ = _write_tls_files(self._tls_dir, desired)
         config = build_frps_config(desired, cert_file=cert_file, key_file=key_file, ca_file=ca_file)
-        config["webServer"] = {"addr": "127.0.0.1", "port": self._admin_port}
 
         fingerprint = _fingerprint(config)
         if fingerprint == self._fingerprint and self._supervisor.is_running():

@@ -159,6 +159,10 @@ They also keep out other local accounts on the device, which can reach any
 loopback port too. Whoever can read `frpc.toml` runs as the agent's account and
 can already read the device's `state.json`, so they gain nothing new.
 
+The relay's frps, on the server, runs with no admin API at all. It applies a
+config change by restarting, so it needs none, and a loopback admin port there
+would be open to every other local account on the server.
+
 ## Turning a device off
 
 This is the part worth reading carefully, because "disabled" means something
@@ -212,6 +216,14 @@ The rotation needs a challenge signed by **both** keys: the new one, to prove
 you hold it, and the current one, to prove you are the account's owner. A bearer
 token stolen from one device is therefore not enough to take over the account.
 
+Both keys sign a message the client builds itself, the server's nonce plus the
+new key's fingerprint, namespaced to `frp-jump-set-key` rather than
+`frp-jump-enroll`. A signature you gave while enrolling, even with a hostile
+server, cannot stand in for the current key's approval, and that approval only
+covers the one new key it names. The server advertises this scheme as the
+`set-key-v2` feature. It refuses signatures made the old way, over the bare
+nonce, and tells such a client to upgrade.
+
 Lost the current key outright? That is the admin recovery path:
 
 ```sh
@@ -259,8 +271,8 @@ owner's database, on your own server, this is accepted rather than defended
 against.
 
 **Peer-to-peer connections are invisible to the server.** That is the point of
-peer-to-peer, but it does mean traffic figures and any notion of "what is this
-device doing right now" only cover the relayed path.
+peer-to-peer, but it does mean any notion of "what is this device doing right
+now" only covers the relayed path.
 
 **Real NAT traversal is not covered by the test suite.** The integration test
 runs over loopback. It proves the configuration shape and the fallback

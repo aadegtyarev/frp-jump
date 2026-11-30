@@ -1,6 +1,15 @@
+import contextlib
+import types
+
 import pytest
 
 from frp_jump.server import bootstrap, service_install
+
+
+def _no_identity_switch(name):
+    """The real switch needs root and an existing account; these tests
+    run unprivileged."""
+    return contextlib.nullcontext()
 
 
 def test_install_requires_root(monkeypatch):
@@ -32,6 +41,17 @@ def test_install_writes_env_file_and_bootstraps(tmp_path, monkeypatch):
         service_install, "_ADMIN_WRAPPER_PATH", tmp_path / "usr-local-bin" / "frp-jump-server"
     )
     monkeypatch.setattr(service_install, "chown_tree", lambda path, name: None)
+    active_user = {"name": None}
+
+    @contextlib.contextmanager
+    def fake_as_system_user(name):
+        active_user["name"] = name
+        try:
+            yield
+        finally:
+            active_user["name"] = None
+
+    monkeypatch.setattr(service_install, "_as_system_user", fake_as_system_user)
     monkeypatch.setattr(service_install.shutil, "chown", lambda *a, **k: None)
     monkeypatch.setattr(
         service_install, "resolve_exec_path", lambda name: "/usr/bin/frp-jump-server"
@@ -43,6 +63,7 @@ def test_install_writes_env_file_and_bootstraps(tmp_path, monkeypatch):
     def fake_initialize(settings):
         bootstrapped["data_dir"] = settings.data_dir
         bootstrapped["relay_public_addr"] = settings.relay_public_addr
+        bootstrapped["as_user"] = active_user["name"]
         return bootstrap.BootstrapResult(
             data_dir=settings.data_dir, db_path=settings.data_dir / "db.sqlite3", ca_cert_pem=b""
         )
@@ -63,6 +84,9 @@ def test_install_writes_env_file_and_bootstraps(tmp_path, monkeypatch):
     assert (env_path.stat().st_mode & 0o777) == 0o640
     assert bootstrapped["relay_public_addr"] == "tunnel.example.com"
     assert bootstrapped["data_dir"] == data_dir
+    # The data dir is the service account's own: root must not follow
+    # links it planted there (ca.key -> /etc/shadow, db.sqlite3 -> ...).
+    assert bootstrapped["as_user"] == "frp-jump"
 
     assert unit_path == unit_dir / "frp-jump-server.service"
     content = unit_path.read_text()
@@ -84,6 +108,7 @@ def test_install_writes_tls_paths_instead_of_loopback_when_given(tmp_path, monke
         service_install, "_ADMIN_WRAPPER_PATH", tmp_path / "usr-local-bin" / "frp-jump-server"
     )
     monkeypatch.setattr(service_install, "chown_tree", lambda path, name: None)
+    monkeypatch.setattr(service_install, "_as_system_user", _no_identity_switch)
     monkeypatch.setattr(service_install.shutil, "chown", lambda *a, **k: None)
     monkeypatch.setattr(
         service_install, "resolve_exec_path", lambda name: "/usr/bin/frp-jump-server"
@@ -137,6 +162,7 @@ def test_install_reruns_without_relay_public_addr_using_existing_env(tmp_path, m
         service_install, "_ADMIN_WRAPPER_PATH", tmp_path / "usr-local-bin" / "frp-jump-server"
     )
     monkeypatch.setattr(service_install, "chown_tree", lambda path, name: None)
+    monkeypatch.setattr(service_install, "_as_system_user", _no_identity_switch)
     monkeypatch.setattr(
         service_install, "resolve_exec_path", lambda name: "/usr/bin/frp-jump-server"
     )
@@ -162,6 +188,50 @@ def test_read_env_value_finds_the_matching_key(tmp_path):
     assert service_install._read_env_value(env_path, "NOT_PRESENT") is None
 
 
+def _record_identity_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        service_install.pwd,
+        "getpwnam",
+        lambda name: types.SimpleNamespace(pw_name=name, pw_uid=990, pw_gid=991),
+    )
+    monkeypatch.setattr(service_install.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(service_install.os, "getegid", lambda: 0)
+    monkeypatch.setattr(service_install.os, "getgroups", lambda: [0, 4])
+    monkeypatch.setattr(service_install.os, "setgroups", lambda g: calls.append(("setgroups", g)))
+    monkeypatch.setattr(service_install.os, "setegid", lambda g: calls.append(("setegid", g)))
+    monkeypatch.setattr(service_install.os, "seteuid", lambda u: calls.append(("seteuid", u)))
+    return calls
+
+
+def test_as_system_user_switches_to_the_account_and_back(monkeypatch):
+    calls = _record_identity_calls(monkeypatch)
+
+    with service_install._as_system_user("frp-jump"):
+        calls.append("body")
+
+    # Groups and gid while still root, uid last; undone in reverse.
+    assert calls == [
+        ("setgroups", []),
+        ("setegid", 991),
+        ("seteuid", 990),
+        "body",
+        ("seteuid", 0),
+        ("setegid", 0),
+        ("setgroups", [0, 4]),
+    ]
+
+
+def test_as_system_user_switches_back_when_the_body_fails(monkeypatch):
+    calls = _record_identity_calls(monkeypatch)
+
+    with pytest.raises(PermissionError):
+        with service_install._as_system_user("frp-jump"):
+            raise PermissionError("ca.key")
+
+    assert calls[-3:] == [("seteuid", 0), ("setegid", 0), ("setgroups", [0, 4])]
+
+
 def test_install_writes_an_admin_wrapper_that_sudos_admin_commands(tmp_path, monkeypatch):
     """The dedicated system account's data dir is 0700 -- without this
     wrapper, only root (or an explicit `sudo -u <name> env
@@ -177,6 +247,7 @@ def test_install_writes_an_admin_wrapper_that_sudos_admin_commands(tmp_path, mon
     monkeypatch.setattr(service_install, "_SYSTEM_UNIT_DIR", unit_dir)
     monkeypatch.setattr(service_install, "_ADMIN_WRAPPER_PATH", wrapper_path)
     monkeypatch.setattr(service_install, "chown_tree", lambda path, name: None)
+    monkeypatch.setattr(service_install, "_as_system_user", _no_identity_switch)
     monkeypatch.setattr(service_install.shutil, "chown", lambda *a, **k: None)
     monkeypatch.setattr(
         service_install, "resolve_exec_path", lambda name: "/usr/bin/frp-jump-server"

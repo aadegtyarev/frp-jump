@@ -29,8 +29,7 @@ def test_policy_preserves_tunnel_and_blocks_revoked_consumer(
     ca = CertificateAuthority.bootstrap()
     pair = ca.issue("relay", san_names=["127.0.0.1"], server_auth=True)
     relay_port, target_port, local_port = _free_port(), _free_port(), _free_port()
-    relay = FrpsRelayDriver(binary=frp_binaries.frps, state_dir=tmp_path / "relay",
-                           admin_port=_free_port())
+    relay = FrpsRelayDriver(binary=frp_binaries.frps, state_dir=tmp_path / "relay")
     drivers = []
     with RelayPolicyServer(engine, require_device_auth=strict) as policy:
         try:
@@ -111,8 +110,7 @@ def test_real_relay_rejects_arbitrary_tcp_proxy(tmp_path, frp_binaries, strict, 
         config["metadatas"] = {"frp_jump_device": device_id, "frp_jump_token": "exposer-token"}
     path = tmp_path / "rogue.toml"
     path.write_text(tomli_w.dumps(config))
-    relay = FrpsRelayDriver(binary=frp_binaries.frps, state_dir=tmp_path / "relay",
-                           admin_port=_free_port())
+    relay = FrpsRelayDriver(binary=frp_binaries.frps, state_dir=tmp_path / "relay")
     with RelayPolicyServer(engine, require_device_auth=strict) as policy:
         process = None
         try:

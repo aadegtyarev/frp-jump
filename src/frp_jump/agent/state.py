@@ -14,9 +14,11 @@ server and must not be conflated.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
+import stat
 import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
@@ -75,7 +77,10 @@ def request_wake(data_dir: Path) -> None:
 
 
 def lock_path(data_dir: Path) -> Path:
-    return data_dir / "state.lock"
+    # Not "state.lock", which earlier versions created 0644: another account
+    # may still hold a descriptor opened back then, and no chmod revokes it.
+    # A new name means a fresh inode nobody else could ever open.
+    return data_dir / "state.json.lock"
 
 
 @contextlib.contextmanager
@@ -91,16 +96,61 @@ def locked(data_dir: Path) -> Iterator[None]:
     Held only around local file work, never around a network call, so a
     slow server can't stall a CLI command behind the daemon.
 
-    Opened read-only on purpose: flock works on any descriptor, and a lock
-    file created by `sudo` must not lock a non-root user out.
+    Opened read-only: flock works on any descriptor. The file is 0600,
+    because a readable descriptor is all flock needs -- with a world-readable
+    lock file any local account could hold the lock and freeze the daemon
+    and every state-writing command. A lock file created by `sudo` in a data
+    dir another account owns is handed to that account, so it doesn't lock
+    the owner out.
     """
     data_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path(data_dir), os.O_RDONLY | os.O_CREAT, 0o644)
+    fd = _open_lock_file(data_dir)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
         os.close(fd)  # closing releases the flock
+
+
+def _open_lock_file(data_dir: Path) -> int:
+    # Everything goes through one descriptor of the directory: the file is
+    # created in, and its owner read from, the same directory, so swapping a
+    # symlinked directory in the path between two lookups can't get root to
+    # hand a file in some other directory to this one's owner.
+    dir_fd = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        name = lock_path(data_dir).name
+        # A planted symlink is refused, not followed; a planted FIFO can't
+        # block the open itself (flock still waits: that's LOCK_NB's job).
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        while True:
+            try:
+                fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dir_fd)
+                created = True
+                break
+            except FileExistsError:
+                pass
+            try:
+                fd = os.open(name, flags, dir_fd=dir_fd)
+                created = False
+                break
+            except FileNotFoundError:
+                continue  # removed in between: create it after all
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "not a regular file", str(lock_path(data_dir)))
+            # Only a file this call created is ever re-owned: an existing one
+            # could be a hard link to any root-owned file.
+            if created and os.geteuid() == 0:
+                owner = os.fstat(dir_fd)
+                if owner.st_uid != 0:
+                    os.fchown(fd, owner.st_uid, owner.st_gid)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+    finally:
+        os.close(dir_fd)
 
 
 @contextlib.contextmanager
@@ -143,10 +193,14 @@ def save(data_dir: Path, state: AgentState) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=data_dir, prefix=".state-", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as handle:
+            # On the descriptor, not the name: the data dir may belong to
+            # the service account while this runs as root (`sudo ...
+            # enroll`), and a chmod by name would follow a symlink it put
+            # in place of the temp file.
+            os.fchmod(handle.fileno(), 0o600)
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):

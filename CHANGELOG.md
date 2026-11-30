@@ -6,6 +6,50 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Medium: a signature given while enrolling could approve a `set-key`.**
+  Enrolling signs whatever nonce the server sends, and `set-key` accepted
+  the current key's signature over its own bare nonce in the same
+  namespace. Whoever held one of your devices' bearer tokens could pass a
+  `set-key` nonce through a server they run, have it signed when you
+  enrolled there, and rotate your account to their key. Both keys now
+  sign a message the client builds (the nonce plus the new key's
+  fingerprint) under a separate `frp-jump-set-key` namespace. `client
+  set-key` needs the client and the server both on this version. A new
+  client checks the server's `set-key-v2` feature first and says to
+  upgrade the server; a new server answers an old client's signatures
+  with "this frp-jump-client is too old for set-key", which that client
+  prints. `frp-jump-server users set-key` is unaffected.
+- **Medium: a link planted in the server's data directory could steer root
+  during `install-service`.** The service account owns that directory, and a
+  rerun of `install-service` regenerated a missing CA and opened the database
+  there as root, following any symlink the account had put in place. The
+  bootstrap now runs with the service account's effective uid, gid and groups,
+  so such a link reaches only files the account could already write.
+- **Medium: one device could make every later request load an unbounded
+  `agent_version`.** Heartbeats and enrollments stored the string as sent, and
+  every lookup of the device read the whole row back. A value over 256
+  characters is no longer stored: an enrollment stores none, a heartbeat keeps
+  the one before. Oversized values already stored are cleared when
+  `frp-jump-server run` starts.
+- **Low: frps's admin API on `127.0.0.1:7500` had no password.** Any local
+  account on the server could read every user's grants, ports and device
+  addresses through it, and remove proxies. Its only user was the "relayed
+  today" figure in `devices list` and `users show`, so frps now runs without an
+  admin API: the figure and the `frps_admin_port` setting are gone. A leftover
+  `FRP_JUMP_FRPS_ADMIN_PORT` or `frps_admin_port` is ignored.
+- **Low: root's `enroll` could be made to chmod any file to 0600.** `save()`
+  set its temp file's mode by path after writing it, in a directory the
+  service account controls, so a symlink swapped in meanwhile redirected the
+  chmod. The mode is now set on the open file.
+- **Low: any local account could freeze the agent by holding its lock.**
+  `state.lock` was created world-readable, and `flock` needs only a readable
+  file. The lock is now `state.json.lock`, created 0600 and opened without
+  following links. An agent still running an older version locks the old file
+  until it restarts; a `.deb` upgrade restarts it, a pip install or a
+  foreground `run` needs a manual restart. The old `state.lock` can be deleted.
+
 ## [0.3.25] - 2026-11-20
 
 ### Fixed

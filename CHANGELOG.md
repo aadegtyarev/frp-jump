@@ -6,6 +6,8 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ## [Unreleased]
 
+## [0.3.27] - 2026-11-30
+
 ### Changed
 
 - The author and maintainer contact in the Python package and the `.deb` is

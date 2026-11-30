@@ -77,11 +77,16 @@ RUN rm -rf "${PREFIX}/python/.temp" "${PREFIX}/python/.lock" "${PREFIX}/python/.
 # check hit a different CDN edge than this container's own request does,
 # so it is not a guarantee this exact request sees the same state. Retry
 # a few times with a delay rather than trust a single upstream check.
+#
+# --refresh-package: PyPI serves the simple index with max-age=600, and uv
+# honours it, so without this every retry reused the stale page the first
+# attempt cached and the whole loop (~5 min) failed against a version that
+# was already live (the 0.3.27 and 0.3.28 releases).
 RUN PYBIN=$(echo "${PREFIX}"/python/cpython-"${PY_VERSION}".*/bin/python3) \
     && test -x "$PYBIN" \
     && ok=false \
     && for attempt in $(seq 1 16); do \
-        if uv pip install --python "$PYBIN" --target "${PREFIX}/site-packages" "frp-jump==${FRP_JUMP_VERSION}"; then \
+        if uv pip install --refresh-package frp-jump --python "$PYBIN" --target "${PREFIX}/site-packages" "frp-jump==${FRP_JUMP_VERSION}"; then \
             ok=true; break; \
         fi; \
         echo "frp-jump==${FRP_JUMP_VERSION} not resolvable yet (attempt ${attempt}/16), retrying in 20s..."; \

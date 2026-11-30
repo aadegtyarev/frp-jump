@@ -7,9 +7,11 @@ without touching code.
 
 Precedence (highest wins): environment variables (``FRP_JUMP_*``) > a TOML
 config file > the defaults below. The config file location is
-``$FRP_JUMP_CONFIG_FILE``, else the first of ``./frp-jump.toml``,
+``$FRP_JUMP_CONFIG_FILE``, else the first of
 ``~/.config/frp-jump/config.toml``, ``/etc/frp-jump/config.toml`` that
-exists.
+exists. Never the current directory: whoever controls the directory a root
+command happens to run in would otherwise pick its data_dir and with it the
+frpc/frps binaries it runs.
 """
 
 from __future__ import annotations
@@ -31,12 +33,16 @@ def resolve_config_file() -> Path | None:
     if env_path:
         return Path(env_path)
     for candidate in (
-        Path("frp-jump.toml"),
         Path.home() / ".config" / "frp-jump" / "config.toml",
         Path("/etc/frp-jump/config.toml"),
     ):
-        if candidate.is_file():
-            return candidate
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            # e.g. `sudo -u <service account>` with a HOME it cannot enter:
+            # a place it may not look is a place with no config for it.
+            continue
     return None
 
 

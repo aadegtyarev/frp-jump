@@ -18,6 +18,14 @@ follow [SemVer](https://semver.org/) once something is tagged/released.
 
 ### Fixed
 
+- **Medium: an anonymous request could exhaust the server's memory** (security
+  scan F4). FastAPI reads a whole request body into memory before validating or
+  authenticating it, and uvicorn has no size limit of its own, so a
+  multi-gigabyte body, declared or sent chunked, could get the server killed by
+  the OOM killer. Bodies over `api_max_body_bytes` (1 MiB) now get 413: a
+  declared length before any byte is read, a chunked body once it passes the
+  cap. Agent requests are a few KiB, and a server behind nginx was already held
+  to nginx's 1 MiB default, so nothing changes for working clients.
 - `frp-jump-server` admin commands run with `sudo -u <service account>` from a
   directory that account cannot enter crashed with `PermissionError:
   'frp-jump.toml'` before doing anything.

@@ -173,8 +173,10 @@ def enroll(body: EnrollRequest, request: Request, db: Annotated[DbSession, Depen
 class EnrollChallengeRequest(BaseModel):
     # Unauthenticated route -- cap well above any real SSH public key
     # (a few hundred bytes even for RSA-4096 with a long comment) so an
-    # oversized body can't be used to inflate the cost of the
-    # ssh-keygen subprocess `fingerprint()`/`verify()` shell out to.
+    # oversized key can't be used to inflate the cost of the ssh-keygen
+    # subprocess `fingerprint()`/`verify()` shell out to. This runs after
+    # the body is buffered; the body's own size is capped earlier, by
+    # server/body_limit.py.
     public_key: str = Field(max_length=8192)
 
 

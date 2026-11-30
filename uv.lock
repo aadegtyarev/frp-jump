@@ -213,7 +213,7 @@ wheels = [
 
 [[package]]
 name = "frp-jump"
-version = "0.3.26"
+version = "0.3.27"
 source = { editable = "." }
 dependencies = [
     { name = "httpx", extra = ["socks"] },

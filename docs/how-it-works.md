@@ -359,7 +359,7 @@ ssh alias. To say what a device is and where it stands, each device can also
 carry a label and an icon. Both are stored on the server, so every device and
 phone of the owner sees the same values.
 
-The **label** is free text the owner writes, such as «Щиток, гараж», up to 64
+The **label** is free text the owner writes, such as "Garage panel", up to 64
 characters. It is shown next to the name and never replaces it. The owner sets
 it with `frp-jump-client devices label`, for any of their own devices.
 

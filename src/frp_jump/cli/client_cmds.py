@@ -1084,9 +1084,9 @@ def devices_label_cmd(
 
     Examples:
 
-        frp-jump-client devices label wb01 "Щиток, гараж"
+        frp-jump-client devices label wb01 "Garage panel"
 
-        frp-jump-client devices label wb01 -- "-48 V, щит"
+        frp-jump-client devices label wb01 -- "-48 V, rack"
 
         frp-jump-client devices label wb01 --clear
     """

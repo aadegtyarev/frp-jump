@@ -50,6 +50,14 @@ def _sign_challenge(key_path: Path, challenge_b64: str) -> str:
     return base64.b64encode(signature).decode("ascii")
 
 
+def _sign_set_key(key_path: Path, challenge_b64: str, new_public_key: str) -> str:
+    message = ssh_signing.set_key_message(
+        base64.b64decode(challenge_b64), ssh_signing.fingerprint(new_public_key)
+    )
+    signature = ssh_signing.sign(key_path, message, namespace=ssh_signing.SET_KEY_NAMESPACE)
+    return base64.b64encode(signature).decode("ascii")
+
+
 def _enroll(db_session, admin, name: str) -> registry.EnrolledDevice:
     issued = registry.create_enroll_token(
         db_session, device_name_hint=name, created_by=admin.id, ttl=_TTL
@@ -210,6 +218,75 @@ def test_record_heartbeat_updates_last_seen_and_version(db_session) -> None:
     registry.record_heartbeat(db_session, enrolled.device, agent_version="1.2.3")
     assert enrolled.device.last_seen_at is not None
     assert enrolled.device.agent_version == "1.2.3"
+
+
+def test_record_heartbeat_keeps_the_stored_version_when_the_new_one_is_over_the_cap(
+    db_session,
+) -> None:
+    admin = _make_user(db_session)
+    device = _enroll(db_session, admin, "wb01").device
+    at_cap = "v" * registry.AGENT_VERSION_MAX_LENGTH
+    registry.record_heartbeat(db_session, device, agent_version=at_cap)
+    assert device.agent_version == at_cap
+    first_seen = device.last_seen_at
+
+    registry.record_heartbeat(db_session, device, agent_version=at_cap + "v")
+
+    db_session.expire_all()
+    stored = registry.get_device(db_session, device.id)
+    assert stored.agent_version == at_cap
+    assert stored.last_seen_at >= first_seen
+
+
+def test_enrollment_does_not_store_an_agent_version_over_the_cap(db_session) -> None:
+    admin = _make_user(db_session)
+    over_cap = "v" * (registry.AGENT_VERSION_MAX_LENGTH + 1)
+    issued = registry.create_enroll_token(
+        db_session, device_name_hint="wb01", created_by=admin.id, ttl=_TTL
+    )
+    enrolled = registry.redeem_enroll_token(
+        db_session, issued.token, cert_serial="1", agent_version=over_cap
+    )
+    assert enrolled.device.agent_version is None
+
+    issued = registry.create_enroll_token(
+        db_session, device_name_hint="wb02", created_by=admin.id, ttl=_TTL
+    )
+    enrolled = registry.redeem_enroll_token(
+        db_session, issued.token, cert_serial="2", agent_version="0.3.23"
+    )
+    assert enrolled.device.agent_version == "0.3.23"
+
+
+def test_clear_oversized_agent_versions_clears_only_values_over_the_cap(db_session) -> None:
+    admin = _make_user(db_session)
+    cap = registry.AGENT_VERSION_MAX_LENGTH
+    # Written straight to the table, as a server without the cap could have.
+    planted = {
+        "long": "v" * (cap + 1),
+        # SQLite's length() of text stops at the NUL and says 0.
+        "nul-first": "\x00" + "v" * 4 * cap,
+        # 256 characters, 1024 UTF-8 bytes: within the cap.
+        "wide": "\U0001f600" * cap,
+        "short": "0.3.23",
+        "none": None,
+    }
+    ids = {}
+    for name, value in planted.items():
+        device = _enroll(db_session, admin, name).device
+        ids[name] = device.id
+        db_session.execute(
+            sqlalchemy.text("UPDATE devices SET agent_version = :v WHERE id = :id"),
+            {"v": value, "id": device.id},
+        )
+    db_session.commit()
+
+    assert registry.clear_oversized_agent_versions(db_session) == 2
+
+    db_session.expire_all()
+    stored = {name: registry.get_device(db_session, ids[name]).agent_version for name in ids}
+    assert stored == {**planted, "long": None, "nul-first": None}
+    assert registry.clear_oversized_agent_versions(db_session) == 0
 
 
 # --- device label and icon -----------------------------------------------
@@ -644,8 +721,8 @@ def test_delete_device_after_it_called_set_key_does_not_crash(db_session, tmp_pa
     challenge = registry.create_key_rotation_challenge(
         db_session, device_id=laptop.device.id, public_key=new_public_key, ttl=_TTL
     )
-    signature_b64 = _sign_challenge(new_key_path, challenge.challenge)
-    current_signature_b64 = _sign_challenge(current_key_path, challenge.challenge)
+    signature_b64 = _sign_set_key(new_key_path, challenge.challenge, new_public_key)
+    current_signature_b64 = _sign_set_key(current_key_path, challenge.challenge, new_public_key)
     registry.redeem_key_rotation_challenge(
         db_session,
         challenge.id,

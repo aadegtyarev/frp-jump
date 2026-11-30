@@ -12,9 +12,8 @@ from frp_jump.driver.base import (
     ExposedService,
     RelayState,
 )
-from frp_jump.driver.frp.driver import FrpDriver, FrpsRelayDriver, fetch_all_proxy_traffic
+from frp_jump.driver.frp.driver import FrpDriver, FrpsRelayDriver
 
-_ADMIN_PORT = 17400
 _FALLBACK_TIMEOUT_MS = 1500
 
 
@@ -49,7 +48,6 @@ def _make_relay_driver(tmp_path, supervisor: FakeSupervisor) -> FrpsRelayDriver:
     return FrpsRelayDriver(
         binary=Path("/opt/frp/frps"),
         state_dir=tmp_path,
-        admin_port=_ADMIN_PORT,
         supervisor=supervisor,
     )
 
@@ -238,35 +236,13 @@ def test_relay_driver_status_and_stop(tmp_path) -> None:
     assert driver.status().running is False
 
 
-def test_fetch_all_proxy_traffic_keys_by_grant_id(monkeypatch):
-    def fake_get(url, *, timeout):
-        assert url == "http://127.0.0.1:17400/api/proxy/stcp"
-        return httpx.Response(
-            200,
-            json={
-                "proxies": [
-                    {"name": "g1-stcp", "todayTrafficIn": 100, "todayTrafficOut": 200},
-                    {"name": "g2-stcp", "todayTrafficIn": 0, "todayTrafficOut": 0},
-                    {"name": "not-an-stcp-name"},
-                ]
-            },
-            request=httpx.Request("GET", url),
-        )
+def test_relay_runs_without_an_admin_api(tmp_path) -> None:
+    """Any local account on the server could reach a loopback admin API."""
+    driver = _make_relay_driver(tmp_path, FakeSupervisor())
+    relay = RelayState(bind_port=7000, ca_cert_pem=b"ca", cert_pem=b"cert", key_pem=b"key")
+    driver.apply(relay)
 
-    monkeypatch.setattr(httpx, "get", fake_get)
-
-    result = fetch_all_proxy_traffic(_ADMIN_PORT)
-
-    assert result == {"g1": (100, 200), "g2": (0, 0)}
-
-
-def test_fetch_all_proxy_traffic_returns_empty_dict_when_frps_unreachable(monkeypatch):
-    def fake_get(url, *, timeout):
-        raise httpx.ConnectError("connection refused")
-
-    monkeypatch.setattr(httpx, "get", fake_get)
-
-    assert fetch_all_proxy_traffic(_ADMIN_PORT) == {}
+    assert "webServer" not in tomllib.loads((tmp_path / "frps.toml").read_text())
 
 
 def test_frpc_admin_api_is_loopback_only_and_authenticated(tmp_path) -> None:

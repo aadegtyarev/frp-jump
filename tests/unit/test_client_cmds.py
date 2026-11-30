@@ -643,10 +643,13 @@ def _write_keypair(path: Path, public_key: str) -> Path:
     return path
 
 
-def test_set_key_signs_the_challenge_with_both_keys(tmp_path, monkeypatch):
-    _enrolled_state(tmp_path)
-    key_path = _write_keypair(tmp_path / "new_key", "ssh-ed25519 AAAA... me@host\n")
-    current_key_path = _write_keypair(tmp_path / "current_key", "ssh-ed25519 BBBB... me@host\n")
+def _set_key_server(monkeypatch, *, features=("device-display", "set-key-v2")):
+    """Fake a server's /version, with or without set-key-v2; returns the
+    list the calls to poller.set_key are recorded in."""
+    info = {"protocol_version": 1, "package_version": "0.3.26"}
+    if features is not None:
+        info["features"] = list(features)
+    monkeypatch.setattr(poller, "fetch_server_version", lambda state: info)
     called = []
     monkeypatch.setattr(
         poller,
@@ -655,6 +658,14 @@ def test_set_key_signs_the_challenge_with_both_keys(tmp_path, monkeypatch):
             (identity_path, public_key, current_identity_path)
         ),
     )
+    return called
+
+
+def test_set_key_signs_the_challenge_with_both_keys(tmp_path, monkeypatch):
+    _enrolled_state(tmp_path)
+    key_path = _write_keypair(tmp_path / "new_key", "ssh-ed25519 AAAA... me@host\n")
+    current_key_path = _write_keypair(tmp_path / "current_key", "ssh-ed25519 BBBB... me@host\n")
+    called = _set_key_server(monkeypatch)
 
     result = runner.invoke(client_cmds.app, ["set-key", str(key_path), str(current_key_path)])
 
@@ -666,14 +677,7 @@ def test_set_key_accepts_the_pub_sibling_too(tmp_path, monkeypatch):
     _enrolled_state(tmp_path)
     key_path = _write_keypair(tmp_path / "new_key", "ssh-ed25519 AAAA... me@host\n")
     current_key_path = _write_keypair(tmp_path / "current_key", "ssh-ed25519 BBBB... me@host\n")
-    called = []
-    monkeypatch.setattr(
-        poller,
-        "set_key",
-        lambda state, identity_path, public_key, *, current_identity_path: called.append(
-            (identity_path, public_key, current_identity_path)
-        ),
-    )
+    called = _set_key_server(monkeypatch)
 
     result = runner.invoke(
         client_cmds.app,
@@ -682,6 +686,26 @@ def test_set_key_accepts_the_pub_sibling_too(tmp_path, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert called == [(key_path, "ssh-ed25519 AAAA... me@host\n", current_key_path)]
+
+
+@pytest.mark.parametrize(
+    "features", [None, [], ["device-display"]], ids=["no-key", "empty", "older"]
+)
+def test_set_key_refuses_a_server_too_old_for_it(tmp_path, monkeypatch, features):
+    """An older server wants other signatures and would only answer
+    "signature verification failed": say which side to upgrade instead."""
+    _enrolled_state(tmp_path)
+    key_path = _write_keypair(tmp_path / "new_key", "ssh-ed25519 AAAA... me@host\n")
+    current_key_path = _write_keypair(tmp_path / "current_key", "ssh-ed25519 BBBB... me@host\n")
+    called = _set_key_server(monkeypatch, features=features)
+
+    result = runner.invoke(client_cmds.app, ["set-key", str(key_path), str(current_key_path)])
+
+    assert result.exit_code == 1, result.output
+    assert called == []
+    output = " ".join(result.output.split())
+    assert "this server is too old for set-key" in output
+    assert "frp-jump-server users set-key" in output
 
 
 def test_set_key_rejects_a_missing_pub_file(tmp_path):

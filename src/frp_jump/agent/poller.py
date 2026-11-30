@@ -327,7 +327,9 @@ def set_key(
     (``current_identity_path``) over the same server-issued challenge --
     a bearer token from one device alone must not be enough to repoint
     the account at a new key, or every other device could be permanently
-    locked out by whoever compromised just this one."""
+    locked out by whoever compromised just this one. Both keys sign
+    ``ssh_signing.set_key_message`` (built here, naming the new key) under
+    its own namespace, never the server's bytes as-is."""
     try:
         resp = httpx.post(
             f"{_control_url(state)}{AGENT_API_PREFIX}/users/set-key/challenge",
@@ -341,13 +343,23 @@ def set_key(
         raise SyncError(f"set-key failed ({resp.status_code}): {resp.text}")
     challenge = resp.json()
     challenge_bytes = base64.b64decode(challenge["challenge"])
+    try:
+        message = ssh_signing.set_key_message(
+            challenge_bytes, ssh_signing.fingerprint(public_key)
+        )
+    except ssh_signing.SshSigningError as exc:
+        raise SyncError(f"could not read the new public key: {exc}") from exc
 
     try:
-        signature = ssh_signing.sign(identity_path, challenge_bytes)
+        signature = ssh_signing.sign(
+            identity_path, message, namespace=ssh_signing.SET_KEY_NAMESPACE
+        )
     except ssh_signing.SshSigningError as exc:
         raise SyncError(f"could not sign the challenge with {identity_path}: {exc}") from exc
     try:
-        current_signature = ssh_signing.sign(current_identity_path, challenge_bytes)
+        current_signature = ssh_signing.sign(
+            current_identity_path, message, namespace=ssh_signing.SET_KEY_NAMESPACE
+        )
     except ssh_signing.SshSigningError as exc:
         raise SyncError(
             f"could not sign the challenge with {current_identity_path}: {exc}"

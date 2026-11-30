@@ -195,7 +195,7 @@ Each of these cost someone an afternoon once.
 | Device certs get `CLIENT_AUTH` only | Only `bootstrap.load_or_create_relay_cert` passes `server_auth=True`. A device cert that could also present as the relay would let an on-path device impersonate it |
 | frpc's admin API must never run without its random credentials | `FrpDriver` turns on frpc's `webServer` only to hot-reload, on a random loopback port with a random `user` and `password` per frpc start. Every other device of the owner can reach that port through a grant, and the API can rewrite frpc.toml. frp skips auth when both are empty. See the docstring at the top of `driver/frp/driver.py` |
 | A reload applies only proxies and visitors | frpc keeps the common config (server, TLS, metadatas, transport, log, webServer) from process start. `config.needs_restart` decides; a change it misses would be silently ignored by the running frpc |
-| `FrpsRelayDriver` needs a distinct `admin_port` per instance | That is why it has no default |
+| frps runs with no admin API | frps applies a config change by restarting, so it needs no reload API, and any local account on the server could reach a loopback admin port: every tenant's grants, ports and client addresses, and routes that remove proxies. Don't add `webServer` to `frps.toml` |
 | A pending enroll token blocks a second one for the same name | Check unused, unexpired tokens as well as existing `Device` rows, or the second redemption dies with a raw integrity error. Covered by `test_create_enroll_token_rejects_duplicate_name_while_unredeemed_token_exists` |
 | The API hides what it is | `server/app.py` serves a placeholder at `/` and disables `/docs`, `/redoc`, `/openapi.json`. A relay box is internet-reachable by construction |
 
@@ -212,14 +212,6 @@ or release. Fixing it properly means pinning per-architecture digests next to
 exposing side, and there is no visitor equivalent. `FrpDriver.status()` reports
 `ProxyState.UNKNOWN` rather than guessing. A real fix means tailing frpc's log
 for the hole-punch and fallback lines, or waiting for an upstream API.
-
-**Relayed-traffic figures are relay-only, and that is structural.** Every
-grant's `stcp` proxy flows through frps, which does account for it
-(`server/proxy/proxy.go`'s `handleUserTCPConnection`). The `xtcp` proxy, when
-hole-punching succeeds, carries data directly between two frpc processes, and
-`server/proxy/xtcp.go` never calls that accounting code. Neither side tracks it
-anywhere. True total-traffic accounting would mean OS-level byte counting on the
-local bound ports — a materially bigger feature.
 
 **Real NAT hole-punching is not covered by tests.** The integration test runs
 over loopback. It proves the config shape and the fallback mechanism, not

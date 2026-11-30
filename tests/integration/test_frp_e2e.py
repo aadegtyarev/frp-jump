@@ -66,7 +66,7 @@ def test_grant_proxies_traffic_from_consumer_to_exposer(tmp_path, frp_binaries) 
     grant_secret = generate_token()
 
     relay = FrpsRelayDriver(
-        binary=frp_binaries.frps, state_dir=tmp_path / "relay", admin_port=_free_port()
+        binary=frp_binaries.frps, state_dir=tmp_path / "relay"
     )
     server_pair = ca.issue("relay", san_names=["127.0.0.1"], server_auth=True)
     relay.apply(
@@ -160,7 +160,7 @@ def test_frps_rejects_a_client_whose_cert_chains_to_a_different_ca(tmp_path, frp
     grant_secret = generate_token()
 
     relay = FrpsRelayDriver(
-        binary=frp_binaries.frps, state_dir=tmp_path / "relay", admin_port=_free_port()
+        binary=frp_binaries.frps, state_dir=tmp_path / "relay"
     )
     server_pair = real_ca.issue("relay", san_names=["127.0.0.1"], server_auth=True)
     relay.apply(
@@ -303,7 +303,7 @@ def test_adding_a_grant_keeps_live_connections_of_other_grants(tmp_path, frp_bin
     secret_1, secret_2 = generate_token(), generate_token()
 
     relay = FrpsRelayDriver(
-        binary=frp_binaries.frps, state_dir=tmp_path / "relay", admin_port=_free_port()
+        binary=frp_binaries.frps, state_dir=tmp_path / "relay"
     )
     server_pair = ca.issue("relay", san_names=["127.0.0.1"], server_auth=True)
     relay.apply(

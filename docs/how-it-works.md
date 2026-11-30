@@ -378,13 +378,7 @@ detected icon is marked `(auto)`.
 
 ## What this doesn't do
 
-Two honest limits, both inherited from frp rather than chosen here.
-
-**Traffic figures only count relayed bytes.** `frp-jump-server users show`
-reports "relayed today: X in / Y out" from the relay's own counters. A
-connection that is genuinely peer-to-peer never touches the relay, so it reports
-zero even while moving gigabytes. frp does not account for direct traffic
-anywhere, on either side.
+One honest limit, inherited from frp rather than chosen here.
 
 **There is no "is this connection direct right now?" indicator.** frpc's admin
 API reports proxy status on the exposing side, and has no equivalent for

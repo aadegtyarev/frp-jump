@@ -221,6 +221,10 @@ Rotates the SSH key that identifies you. Both keys are needed: you sign a
 server-issued challenge with each. That way a stolen token from one device
 cannot take over your account.
 
+Both the client and the server must be 0.3.26 or newer, since older ones sign
+other bytes. The client checks the server first and tells you which side to
+upgrade.
+
 Lost the current key entirely? An admin runs `frp-jump-server users set-key`
 instead.
 
@@ -307,7 +311,7 @@ frp-jump-server users delete LABEL [--yes]
 action a new person needs; every device after their first is self-service.
 
 `set-key` is the recovery path for someone who lost their key. `show` lists that
-person's devices and connections, including a compact relayed-traffic figure.
+person's devices and connections.
 A device with a label shows it after its last-seen time, as `Device label: …`.
 
 `delete` removes the person and every device they own. Not reversible.

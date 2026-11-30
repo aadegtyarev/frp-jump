@@ -1129,8 +1129,10 @@ def _fake_challenge_response(url: str) -> httpx.Response:
 def test_set_key_signs_the_challenge_with_both_keys_and_posts_both_signatures(
     monkeypatch, tmp_path
 ) -> None:
+    from frp_jump.common import ssh_signing
+
     key_path, public_key = _make_keypair(tmp_path)
-    current_key_path, _ = _make_keypair(tmp_path / "current")
+    current_key_path, current_public_key = _make_keypair(tmp_path / "current")
     state = _state()
     calls = []
 
@@ -1150,6 +1152,20 @@ def test_set_key_signs_the_challenge_with_both_keys_and_posts_both_signatures(
     assert "signature" in calls[1][1]
     assert "current_signature" in calls[1][1]
     assert calls[1][1]["signature"] != calls[1][1]["current_signature"]
+
+    # Both keys sign the client-built message naming the new key, under
+    # the set-key namespace -- never the server's bare bytes, which is
+    # what enrolling signs.
+    message = ssh_signing.set_key_message(b"nonce-bytes", ssh_signing.fingerprint(public_key))
+    signature = base64.b64decode(calls[1][1]["signature"])
+    current_signature = base64.b64decode(calls[1][1]["current_signature"])
+    namespace = ssh_signing.SET_KEY_NAMESPACE
+    assert ssh_signing.verify(public_key, message, signature, namespace=namespace)
+    assert ssh_signing.verify(current_public_key, message, current_signature, namespace=namespace)
+    assert not ssh_signing.verify(current_public_key, b"nonce-bytes", current_signature)
+    assert not ssh_signing.verify(
+        current_public_key, b"nonce-bytes", current_signature, namespace=namespace
+    )
 
 
 def test_set_key_raises_sync_error_when_the_challenge_step_fails(monkeypatch, tmp_path) -> None:

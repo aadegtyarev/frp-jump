@@ -37,10 +37,7 @@ def _xtcp_proxy_name(grant_id: str) -> str:
     return f"{grant_id}-xtcp"
 
 
-def stcp_proxy_name(grant_id: str) -> str:
-    """Public (unlike the other name helpers here): the ``-stcp`` suffix
-    is also how ``driver.frp.driver.fetch_all_proxy_traffic`` recovers a
-    grant_id from frps's admin API response, in reverse."""
+def _stcp_proxy_name(grant_id: str) -> str:
     return f"{grant_id}-stcp"
 
 
@@ -109,7 +106,7 @@ def build_frpc_config(
         )
         proxies.append(
             {
-                "name": stcp_proxy_name(exposed.grant_id),
+                "name": _stcp_proxy_name(exposed.grant_id),
                 "type": "stcp",
                 "secretKey": exposed.secret,
                 "localIP": "127.0.0.1",
@@ -127,7 +124,7 @@ def build_frpc_config(
                 {
                     "name": stcp_name,
                     "type": "stcp",
-                    "serverName": stcp_proxy_name(consumed.grant_id),
+                    "serverName": _stcp_proxy_name(consumed.grant_id),
                     "secretKey": consumed.secret,
                     "bindAddr": "127.0.0.1",
                     "bindPort": consumed.local_bind_port,
@@ -139,7 +136,7 @@ def build_frpc_config(
             {
                 "name": stcp_name,
                 "type": "stcp",
-                "serverName": stcp_proxy_name(consumed.grant_id),
+                "serverName": _stcp_proxy_name(consumed.grant_id),
                 "secretKey": consumed.secret,
                 "bindPort": -1,
                 **_encrypted(),
